@@ -17,6 +17,8 @@ const theme = () => THEMES.includes(store.get('eagle.theme')) ? store.get('eagle
 const setTheme = t => { store.set('eagle.theme', t); applyTheme(t); };
 applyTheme(theme());
 // The CSP forbids inline event handlers, so print buttons use data-print and this one delegated listener.
+// "Skip to content" must move focus, not the URL hash: the hash is the router's, and #main would be read as an unknown page.
+document.addEventListener('click', e => { if (e.target.closest('a.skip')) { e.preventDefault(); const m = document.getElementById('main'); if (m) { m.tabIndex = -1; m.focus(); } } });
 document.addEventListener('click', e => { if (e.target.closest('[data-print]')) print(); });
 // Dates are shown and typed in the SCHOOL time zone (Settings), never the computer's. See tz.js.
 const schoolTz = () => state.settings?.timezone || TZ.DEFAULT_TZ;
