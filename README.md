@@ -1,6 +1,8 @@
-# Eagle Labs Exam Portal (v3, Supabase)
+# Eagle Labs Exam Portal (v4)
 
-Secure online examination platform for mathematics: teacher and student accounts, classes, question bank with LaTeX, timed server-enforced exams, autosave, automatic and manual grading, results, analytics, audit log and backups.
+Secure online examination platform: administrator, teacher and student workspaces; academic years, classes and sections; a question bank with LaTeX, categories and CSV import/export; an exam builder with blueprints; timed, server-enforced exams with autosave and integrity controls; automatic and manual grading; notifications and announcements; analytics, question-performance insights and PDF/CSV reports; audit log and backups. Light and dark themes, phone to desktop.
+
+**New in v4:** read [`docs/V4_REPORT.md`](docs/V4_REPORT.md) (what changed, tests, limitations) and [`docs/UPGRADE_V4.md`](docs/UPGRADE_V4.md) (migration, Vercel settings, rollback).
 
 **Stack:** Node.js 22.13+, Express, KaTeX, **PostgreSQL on Supabase**. No build step. The browser talks only to this server; the server is the only database client (no Supabase key ever reaches a browser).
 
@@ -10,8 +12,10 @@ npm install
 npm run migrate          # once per database: creates the schema (needs MIGRATION_DATABASE_URL, see docs/SUPABASE.md)
 npm start                # http://localhost:3000
 npm run seed             # optional DUMMY pilot data (teacher@demo.local / student1@demo.local, password Demo-Pass-2026)
-npm test                 # 151 automated tests; needs a THROW-AWAY PostgreSQL via TEST_DATABASE_URL (docs/SUPABASE.md); mock email: nothing is sent
-npm run test:e2e         # real-browser exam-player tests (developer tool: needs Playwright, see tests/e2e/exam-player.e2e.js)
+npm run build            # copies KaTeX into public/katex for static hosting (Vercel runs this automatically)
+npm run check            # static checks: every file parses, CSP-safe front end, migrations registered, no secrets
+npm test                 # 205 automated tests; needs a THROW-AWAY PostgreSQL via TEST_DATABASE_URL (docs/SUPABASE.md); mock email: nothing is sent
+npm run test:e2e         # 18 real-browser tests (exam player + v4 interface; developer tool: needs Playwright)
 ```
 
 If you omit `ADMIN_PASSWORD` on first start, a one-time administrator password is printed in the console.
@@ -19,9 +23,9 @@ If you omit `ADMIN_PASSWORD` on first start, a one-time administrator password i
 **New here? Start with [`docs/SUPABASE.md`](docs/SUPABASE.md).** Upgrading a v2 (SQLite) installation: *Moving an existing portal's data in*, same page. What was found, decided, changed and tested: [`docs/SUPABASE_INTEGRATION_REPORT.md`](docs/SUPABASE_INTEGRATION_REPORT.md).
 
 ## Roles
-* **Administrator**: creates teachers/accounts, imports students from CSV, browses the central student directory, suspends users, resets passwords, assigns teachers to classes, reads the audit log, manages backups. Cannot edit marks.
-* **Teacher**: classes, imports students, question bank, exams, **enrolls existing students in an exam in one click**, grading, results, CSV exports, accommodations.
-* **Student**: sees assigned exams, takes them, sees only their own released results.
+* **Administrator**: platform overview and PDF report, exam oversight (schedule, publish, unpublish, cancel, review), academic years and subjects, announcements, teacher permissions, user profiles and activity; creates teachers/accounts, imports students from CSV, browses the central student directory, suspends users, resets passwords, assigns teachers to classes, reads the audit log, manages backups. Cannot edit marks.
+* **Teacher**: dashboard, grading queue, question insights, exam blueprints and integrity options, classes with sections, imports students, question bank (categories, CSV import with column mapping, CSV export), exams, **enrolls existing students in an exam in one click**, grading, results, CSV exports, accommodations.
+* **Student**: dashboard (available, upcoming, completed), notifications, takes exams, released results with PDF, performance trends, strengths and areas to improve.
 
 ## Layout
 `server.js` bootstrap, start-up gate, security headers, CSRF, rate limiting, sweeper · `routes/` API modules · `lib/` auth, validation, grading, database layer, backup tools · `supabase/migrations/` versioned SQL (schema, RLS, privileges) · `legacy/sqlite/` the v2 migrations, kept for reference · `public/` front end (`core.js`, `student.js`, `teacher.js`, `admin.js`) · `tests/` · `docs/`.

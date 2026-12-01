@@ -37,10 +37,28 @@ function qiSummary(p) {
     ${s.invalid || s.duplicate ? `<div class="alert warn">${s.valid ? `The <b>${s.valid}</b> valid question${s.valid > 1 ? 's' : ''} can still be imported now. ` : ''}${s.invalid ? `Rows with errors (${s.invalid}) are <b>not</b> imported; fix them in your file and upload it again if you need them. ` : ''}${s.duplicate ? `Duplicates (${s.duplicate}) are skipped. ` : ''}Nothing has been saved yet.</div>` : ''}`;
 }
 
+// ---- v4: column mapping. The file's own header is shown next to the portal's columns; known names and common aliases are matched
+// automatically and the teacher can correct any of them. The header line is then rewritten with the chosen names and the server checks
+// every row exactly as before (nothing is imported until the preview is confirmed).
+const QI_COLS = ['type', 'subject', 'topic', 'difficulty', 'question', 'option_a', 'option_b', 'option_c', 'option_d', 'option_e', 'option_f', 'option_g', 'option_h', 'correct_answer', 'marks', 'explanation', 'multiple_correct', 'scoring', 'accepted_answers', 'case_sensitive', 'review', 'tolerance', 'tolerance_type', 'decimals', 'unit', 'category'];
+const QI_ALIAS = { question_type: 'type', stem: 'question', question_text: 'question', text: 'question', chapter: 'topic', level: 'difficulty', answer: 'correct_answer', correct: 'correct_answer', correct_option: 'correct_answer', correct_answers: 'correct_answer', mark: 'marks', points: 'marks', multiple: 'multiple_correct', multi: 'multiple_correct', multiple_answers: 'multiple_correct', accepted: 'accepted_answers', tol: 'tolerance', tol_type: 'tolerance_type', casesensitive: 'case_sensitive', units: 'unit', decimal_places: 'decimals', group: 'category', bank_category: 'category', a: 'option_a', b: 'option_b', c: 'option_c', d: 'option_d', e: 'option_e' };
+const qiKey = h => String(h).trim().toLowerCase().replace(/[\s\-./]+/g, '_').replace(/^option_?([a-h])$/, 'option_$1');
+function qiHeader(text) {
+  const t = text.replace(/^﻿/, ''), end = (() => { let q = false; for (let i = 0; i < t.length; i++) { const c = t[i]; if (c === '"') q = !q; else if (!q && (c === '\n' || c === '\r')) return i; } return t.length; })();
+  const line = t.slice(0, end), delim = [',', ';', '\t'].map(d => [d, line.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const cells = []; let cur = '', q = false; for (const c of line) { if (c === '"') q = !q; else if (c === delim && !q) { cells.push(cur); cur = ''; } else cur += c; } cells.push(cur);
+  return { cells: cells.map(x => x.trim()), delim, rest: t.slice(end) };
+}
+function qiMapUi(head) {
+  const used = new Set(); const auto = head.cells.map(h => { const k = qiKey(h), m = QI_COLS.includes(k) ? k : QI_ALIAS[k]; if (m && !used.has(m)) { used.add(m); return m; } return ''; });
+  return { auto, html: `<div class="card flat"><div class="card-h"><h3>Match your columns</h3><span class="xs">${head.cells.length} columns found</span></div><p class="mu">Each column of your file is matched to a portal field. Check the matches, change any that are wrong, or choose <i>Ignore</i>. <b>type</b> and <b>question</b> are required.</p>
+    <div class="tw"><table><thead><tr><th>Your column</th><th>Portal field</th></tr></thead><tbody>${head.cells.map((h, i) => `<tr><td><code>${esc(h || '(empty)')}</code></td><td><select data-map="${i}" aria-label="Field for column ${esc(h)}" style="max-width:260px"><option value="">Ignore</option>${QI_COLS.map(c => `<option value="${c}" ${auto[i] === c ? 'selected' : ''}>${c}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
+    <div class="alert err" id="qimerr" role="alert" hidden></div><div class="gap" style="margin-top:10px"><button type="button" id="qimgo">Check these questions</button></div></div>` };
+}
 function openQuestionImport({ onDone } = {}) {
   const d = modal(`<h2>Import Questions (CSV)</h2>
-    <div class="alert info"><b>How it works:</b> 1) download the template and add your questions, 2) upload the file, 3) check the preview, 4) confirm. Nothing is saved until you confirm.
-      Required columns: <code>type</code> (mcq, tf, short, numeric, written) and <code>question</code>. For multiple choice give <code>option_a</code>… and the letter in <code>correct_answer</code> (<code>A|C</code> for several).
+    <div class="alert info"><b>How it works:</b> 1) download the template and add your questions, 2) upload the file, 3) match the columns, 4) check the preview, 5) confirm. Nothing is saved until you confirm.
+      You can use the template's column names or your own: after uploading you match each column to a portal field. Required: <code>type</code> (mcq, tf, short, numeric, written) and <code>question</code>. For multiple choice give <code>option_a</code>… and the letter in <code>correct_answer</code> (<code>A|C</code> for several).
       In Excel use <b>Save As → CSV UTF-8 (Comma delimited)</b>. Delete the template's SAMPLE rows before uploading.</div>
     <div class="gap"><button type="button" class="sec sm" data-dl="/api/questions/import/template.csv">Download CSV template</button></div>
     <label class="f" for="qif">CSV file</label><input type="file" id="qif" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
@@ -65,7 +83,18 @@ function openQuestionImport({ onDone } = {}) {
   fileIn.onchange = async e => {
     const f = e.target.files[0]; if (!f || busy || committed) { if (committed) e.target.value = ''; return; }
     csv = null; go.disabled = true; out.innerHTML = '<p><span class="spin"></span> Reading the file…</p>';
-    try { const r = await qiReadFile(f); csv = r.text; await preview(r.note); } catch (x) { csv = null; out.innerHTML = fail(x.message); }
+    try {
+      const r = await qiReadFile(f), head = qiHeader(r.text), m = qiMapUi(head);
+      out.innerHTML = (r.note ? `<div class="alert warn">${esc(r.note)}</div>` : '') + m.html;
+      $('#qimgo', d).onclick = async () => {
+        const pick = $$('[data-map]', d).map(x => x.value), chosen = pick.filter(Boolean), er = $('#qimerr', d);
+        const dup = chosen.find((x, i) => chosen.indexOf(x) !== i);
+        if (dup || !chosen.includes('type') || !chosen.includes('question')) { er.hidden = false; er.textContent = dup ? `Two columns are matched to "${dup}". Each field can be used once.` : 'Match one column to "type" and one to "question".'; return; }
+        const q_ = v => /[",;\t\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+        csv = pick.map((x, i) => q_(x || `ignored_${i + 1}_${qiKey(head.cells[i]) || 'column'}`)).join(head.delim) + head.rest;
+        await preview(r.note);
+      };
+    } catch (x) { csv = null; out.innerHTML = fail(x.message); }
   };
   go.onclick = async () => {
     if (busy || committed || csv == null || !digest) return;

@@ -118,7 +118,7 @@ test('correct code signs in; roles land on the right account; session cookie kee
   assert.ok((await db.prepare('SELECT last_login v FROM users WHERE id=?').get(tea.id)).v > 0);
   // the dashboard each role is sent to by the front end
   const homeFor = new Function(`${/const homeFor = [^;]+;/.exec(fs.readFileSync(path.join(__dirname, '..', 'public', 'core.js'), 'utf8'))[0]}; return homeFor;`)();
-  assert.deepEqual([homeFor({ role: d.user.role }), homeFor({ role: t.user.role }), homeFor({ role: 'student' })], ['#/a/users', '#/t', '#/s']);
+  assert.deepEqual([homeFor({ role: d.user.role }), homeFor({ role: t.user.role }), homeFor({ role: 'student' })], ['#/a', '#/t', '#/s']); // v4: administrators land on the platform overview
 });
 
 test('students sign in with a password only in the default "staff" mode', async () => {
@@ -440,7 +440,7 @@ test('startup report flags enforcement without credentials and undeliverable sta
 });
 
 // ---------------------------------------------------------------- sign in with an emailed code only (no password)
-const until = async (f, ms = 1500) => { for (let t = 0; t < ms && !f(); t += 10) await new Promise(r => setTimeout(r, 10)); return f(); };
+const until = async (f, ms = 1500) => { for (let t = 0; t < ms && !(await f()); t += 10) await new Promise(r => setTimeout(r, 10)); return f(); }; // awaits async conditions too (it used to return at once for them)
 const shape = o => JSON.stringify(o, (k, v) => (v && typeof v === 'object' && !Array.isArray(v)) ? Object.fromEntries(Object.keys(v).sort().map(x => [x, v[x]])) : v);
 const types = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'object' && v ? types(v) : typeof v]));
 const requestCode = (c, email) => c.post('/api/auth/code/request', { email });
@@ -510,7 +510,8 @@ test('code-only: a new request replaces the earlier code, wrong codes are limite
 
 test('code-only: an email failure never signs anyone in and leaves nothing usable', async () => {
   await reset(); const st = await mkUser('student'), c = client(); failWith = smtpError('EAUTH', { responseCode: 535 });
-  const r = await requestCode(c, st.email); assert.equal(r.status, 200, 'the answer stays generic so it cannot be used to probe accounts'); await until(async () => !await chRowCL(st.id)); assert.equal(await chRowCL(st.id), undefined);
+  const r = await requestCode(c, st.email); assert.equal(r.status, 200, 'the answer stays generic so it cannot be used to probe accounts');
+  await until(async () => !!await db.prepare("SELECT 1 FROM audit WHERE action='auth.otp_delivery_failed' AND resource_id=?").get(st.id)); await until(async () => !await chRowCL(st.id)); // the delivery failure is handled in the background assert.equal(await chRowCL(st.id), undefined);
   assert.equal((await c.post('/api/auth/otp/verify', { code: '123456' })).status, 401); assert.equal(c.jar.sid, undefined); assert.equal((await db.prepare("SELECT COUNT(*) n FROM otp_events WHERE kind='send'").get()).n, 0);
   assert.ok(await db.prepare("SELECT 1 FROM audit WHERE action='auth.otp_delivery_failed' AND resource_id=?").get(st.id));
 });

@@ -44,7 +44,9 @@ select pg_get_constraintdef(oid) from pg_constraint
 If the new code is deployed **before** the migration, Deactivate and Restore still work but Permanently delete fails safely (nothing is changed) until the migration is applied.
 
 ## 4. Deploy the code
-**This project is a long-running Node/Express server** (`npm start`; one process; `render.yaml`). It has **no Vercel configuration** and is not designed for Vercel's serverless functions, so I could not test a Vercel deployment.
+> **v4 update:** the project now ships a `vercel.json` and is adapted to Vercel's serverless functions (request-driven housekeeping, database-backed rate limits). See `docs/UPGRADE_V4.md`. The text below describes the earlier user-lifecycle update.
+
+**This project is a long-running Node/Express server** (`npm start`; one process; `render.yaml`). At the time of this update it had **no Vercel configuration**, so I could not test a Vercel deployment.
 * On **Render / any Node host** (as in `docs/DEPLOYMENT.md`): `git push`; the host rebuilds and restarts. No new environment variable, no new package.
 * If you run your own **Vercel adaptation**: redeploy exactly the way you do today (it is plain files). Your Supabase project, database and environment variables stay as they are.
 

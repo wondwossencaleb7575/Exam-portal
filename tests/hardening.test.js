@@ -54,6 +54,8 @@ test('numeric: an ambiguous comma is never silently mis-read', () => {
 // Autosave: the server tells the browser what it really holds (real SQLite, no web server involved)
 // ---------------------------------------------------------------------------------------------------------------------
 async function seedAttempt() {
+  // the server creates the first administrator only while the users table is empty: let that happen before this test adds rows (it used to race)
+  for (let i = 0; i < 400 && !await db.prepare("SELECT 1 FROM users WHERE email='admin@t.local'").get(); i++) await new Promise(r => setTimeout(r, 25));
   const now = Date.now(), n = (await db.prepare('SELECT COUNT(*) n FROM users').get()).n;
   const uid = (await db.prepare("INSERT INTO users(email,name,role,pw_hash,created) VALUES(?,?,'student','x',?) RETURNING id").run(`s${n}@t.local`, 'S', now)).lastInsertRowid;
   const tid = (await db.prepare("INSERT INTO users(email,name,role,pw_hash,created) VALUES(?,?,'teacher','x',?) RETURNING id").run(`t${n}@t.local`, 'T', now)).lastInsertRowid;

@@ -21,7 +21,7 @@ function client() {
 }
 const ok = (r, s = 200) => { assert.equal(r.status, s, JSON.stringify(r.data).slice(0, 500)); return r.data; };
 const S = {};
-const H = 'type,subject,topic,difficulty,question,option_a,option_b,option_c,option_d,option_e,option_f,option_g,option_h,correct_answer,marks,explanation,multiple_correct,scoring,accepted_answers,case_sensitive,review,tolerance,tolerance_type,decimals,unit';
+const H = 'type,subject,topic,difficulty,question,option_a,option_b,option_c,option_d,option_e,option_f,option_g,option_h,correct_answer,marks,explanation,multiple_correct,scoring,accepted_answers,case_sensitive,review,tolerance,tolerance_type,decimals,unit,category'; // v4 added the optional category column at the end
 const row = o => { const cols = H.split(','); return cols.map(c => { const v = String(o[c] ?? ''); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','); };
 const file = (...rows) => [H, ...rows.map(r => typeof r === 'string' ? r : row(r))].join('\r\n') + '\r\n';
 const preview = (c, csv) => c.post('/api/questions/import/preview', { csv });

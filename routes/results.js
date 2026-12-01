@@ -9,6 +9,9 @@ const CSV = require('../lib/csv');
 const P = require('../lib/policy');
 const SET = require('../lib/settings');
 const AN = require('../lib/analytics');
+const OPS = require('../lib/examOps');
+const PDF = require('../lib/pdf');
+const { sweepExpired } = require('../lib/grading');
 const r = express.Router();
 r.use(A.requireAuth({ roles: ['teacher'] }));
 const exam = async req => { const e = await db.prepare('SELECT * FROM exams WHERE id=? AND owner_id=?').get(idOf(req.params.id), req.user.id); if (!e) notFound(); return e; };
@@ -38,16 +41,23 @@ r.get('/dashboard', wrap(async (req, res) => {
 
 r.get('/exams/:id/results', wrap(async (req, res) => {
   const e = await exam(req), { page, size, offset } = paging(req, 50, 200), q = `%${String(req.query.q || '').trim()}%`;
+  await sweepExpired({ examId: e.id }); // serverless hosts have no background timer: finish this exam's overdue attempts before showing them
   const roster = (await E.summary(e.id)).eligible, set = await SET.get(), pm = P.passMarkFor(e, set);
   const w = 'a.exam_id=? AND (u.name ILIKE ? OR u.email ILIKE ? OR u.student_number ILIKE ?)', p = [e.id, q, q, q];
   const total = (await db.prepare(`SELECT COUNT(*) n FROM attempts a JOIN users u ON u.id=a.student_id WHERE ${w}`).get(...p)).n;
   const rows = (await db.prepare(`SELECT a.id,a.attempt_no,a.status,a.started,a.deadline,a.submitted_at,a.score,a.total,a.grading_status,a.finalized_at,a.released_at,a.extra_s,
       u.id student_id,u.name,u.email,u.student_number,
-      (SELECT COUNT(*) FROM attempt_events v WHERE v.attempt_id=a.id) events
+      (SELECT COUNT(*) FROM attempt_events v WHERE v.attempt_id=a.id) events,
+      (SELECT COUNT(*) FROM attempt_events v WHERE v.attempt_id=a.id AND v.kind='multi_session') ev_multi,
+      (SELECT COUNT(*) FROM attempt_events v WHERE v.attempt_id=a.id AND v.kind IN ('hidden','blur')) ev_hidden,
+      (SELECT COUNT(*) FROM attempt_events v WHERE v.attempt_id=a.id AND v.kind='offline') ev_offline,
+      (SELECT COUNT(*) FROM attempt_events v WHERE v.attempt_id=a.id AND v.kind='ip_change') ev_ip
     FROM attempts a JOIN users u ON u.id=a.student_id WHERE ${w} ORDER BY u.name,a.attempt_no LIMIT ? OFFSET ?`).all(...p, size, offset)).map(x => {
       const live = x.status === 'in_progress', graded = !live && x.grading_status === 'graded', pc = graded ? pct(x.score, x.total) : null;
       // percent / result / letter exist only once grading is complete. Partial marks are labelled provisional and never given a pass/fail.
-      return { ...x, percent: pc, provisional_percent: !live && !graded ? pct(x.score, x.total) : null, result: graded ? P.passFail(x.score, x.total, pm) : null, letter: graded ? P.letterFor(pc, set.grading_scale) : null };
+      // Integrity indicator: context for the teacher, never an automatic accusation. 'high' = a second live sign-in worked on the same attempt.
+      const integrity = x.ev_multi > 0 ? 'high' : (x.ev_hidden >= 5 || x.ev_ip > 0) ? 'medium' : x.ev_hidden + x.ev_offline > 0 ? 'low' : 'none';
+      return { ...x, integrity, percent: pc, provisional_percent: !live && !graded ? pct(x.score, x.total) : null, result: graded ? P.passFail(x.score, x.total, pm) : null, letter: graded ? P.letterFor(pc, set.grading_scale) : null };
     });
   const cnt = async c => (await db.prepare(`SELECT COUNT(*) n FROM attempts WHERE exam_id=? AND ${c}`).get(e.id)).n;
   res.json({ exam: { id: e.id, title: e.title, status: e.status, release_mode: e.release_mode, pass_mark: pm }, total, page, size, rows,
@@ -82,7 +92,7 @@ r.get('/exams/:id/analytics', wrap(async (req, res) => {
 // Marks are shown only once grading is complete; otherwise the cell is blank and "Grading" says pending. Nothing unfinished is presented as a final score.
 const RESULT_HEAD = ['Exam ID', 'Exam title', 'Student ID', 'Student number', 'Student name', 'Student email', 'Subject', 'Class', 'Attempt', 'Attempt status', 'Started (ISO)', 'Submitted at (ISO)', 'Marks', 'Total marks', 'Percent', 'Grading', 'Finalized', 'Result released', 'Extra minutes (accommodation)', 'Extra attempts (accommodation)', 'Pass mark (%)', 'Result', 'Letter grade'];
 const isoT = ms => ms ? new Date(ms).toISOString() : '';
-r.get('/exams/:id/export.csv', wrap(async (req, res) => {
+r.get('/exams/:id/export.csv', A.requirePerm('export_data'), wrap(async (req, res) => {
   const e = await exam(req), set = await SET.get(), pm = P.passMarkFor(e, set), subj = e.subject_id ? (await db.prepare('SELECT name FROM subjects WHERE id=?').get(e.subject_id))?.name || '' : '';
   const rows = await db.prepare(`SELECT u.id sid,u.name,u.email,u.student_number,
       (SELECT STRING_AGG(k.name,'; ' ORDER BY k.name) FROM class_members m JOIN classes k ON k.id=m.class_id JOIN exam_classes ec ON ec.class_id=k.id AND ec.exam_id=?1 WHERE m.user_id=u.id AND m.role='student') classes,
@@ -108,7 +118,8 @@ r.get('/attempts/:id', wrap(async (req, res) => {
   const items = [];
   for (const [i, q] of (await loadEqs(a.exam_id)).entries()) items.push({ n: i + 1, q, answer: ans.has(q.id) && ans.get(q.id).value != null ? JSON.parse(ans.get(q.id).value) : null, grade: gr.get(q.id) || null,
     history: await db.prepare('SELECT h.*,u.name by_name FROM grade_history h JOIN users u ON u.id=h.by_user WHERE attempt_id=? AND eq_id=? ORDER BY h.id').all(a.id, q.id) });
-  res.json({ attempt: a, exam: e, student: stu, events: await db.prepare('SELECT kind,COUNT(*) n FROM attempt_events WHERE attempt_id=? GROUP BY kind').all(a.id), items });
+  res.json({ attempt: { ...a, session_hash: undefined, ip_hash: undefined, session_bound: !!a.session_hash }, exam: e, student: stu, events: await db.prepare('SELECT kind,COUNT(*) n FROM attempt_events WHERE attempt_id=? GROUP BY kind').all(a.id),
+    timeline: await db.prepare('SELECT kind,ts FROM attempt_events WHERE attempt_id=? ORDER BY ts LIMIT 200').all(a.id), items });
 }));
 r.put('/attempts/:id/grade', wrap(async (req, res) => {
   const a = await attempt(req); if (a.status === 'in_progress') conflict('The student has not submitted yet.');
@@ -173,15 +184,45 @@ r.post('/exams/:id/finalize', wrap(async (req, res) => {
     });
     if (outcome === 'done') done.push(a.id); else if (outcome !== 'skip') blocked.push(outcome);
   }
-  await audit(req.user, 'results.finalize', 'exam', e.id, { finalized: done.length, blocked: blocked.length }); res.json({ finalized: done.length, blocked });
+  await audit(req.user, 'results.finalize', 'exam', e.id, { finalized: done.length, blocked: blocked.length });
+  if (e.release_mode === 'on_finalize') await OPS.announceReleased(e.id, done);
+  res.json({ finalized: done.length, blocked });
 }));
 r.post('/exams/:id/release', wrap(async (req, res) => {
   const e = await exam(req), only = req.body.attempt_id ? Number(req.body.attempt_id) : null;
-  const n = (await db.prepare('UPDATE attempts SET released_at=? WHERE exam_id=? AND finalized_at IS NOT NULL AND released_at IS NULL AND (?::bigint IS NULL OR id=?)').run(Date.now(), e.id, only, only)).changes;
-  await audit(req.user, 'results.release', 'exam', e.id, { released: n }); res.json({ released: n });
+  const ids = (await db.prepare('UPDATE attempts SET released_at=? WHERE exam_id=? AND finalized_at IS NOT NULL AND released_at IS NULL AND (?::bigint IS NULL OR id=?) RETURNING id').all(Date.now(), e.id, only, only)).map(x => x.id), n = ids.length;
+  await audit(req.user, 'results.release', 'exam', e.id, { released: n });
+  await OPS.announceReleased(e.id, ids); res.json({ released: n });
 }));
 r.post('/exams/:id/withhold', wrap(async (req, res) => {
   const e = await exam(req), n = (await db.prepare('UPDATE attempts SET released_at=NULL WHERE exam_id=?').run(e.id)).changes;
   await audit(req.user, 'results.withhold', 'exam', e.id, { attempts: n }); res.json({ withheld: n });
+}));
+// A teacher can hand a running attempt to a new device: the next sign-in session that opens it becomes its owner (exam session policy 'block').
+r.post('/attempts/:id/release-session', wrap(async (req, res) => {
+  const a = await attempt(req); if (a.status !== 'in_progress') conflict('Only a running attempt can be moved to another device.');
+  await db.prepare('UPDATE attempts SET session_hash=NULL WHERE id=?').run(a.id);
+  await db.prepare('INSERT INTO attempt_events(attempt_id,ts,kind) VALUES(?,?,?)').run(a.id, Date.now(), 'session_released');
+  await audit(req.user, 'attempt.release_session', 'attempt', a.id, {}); res.json({ ok: true });
+}));
+// Marking queue: every answer that still needs a teacher, across the teacher's own exams, oldest submission first.
+r.get('/grading/queue', wrap(async (req, res) => {
+  res.json({ items: await db.prepare(`SELECT a.id attempt_id, e.id exam_id, e.title, u.name student, a.submitted_at, COUNT(*) pending
+    FROM grades g JOIN attempts a ON a.id=g.attempt_id JOIN exams e ON e.id=a.exam_id JOIN users u ON u.id=a.student_id
+    WHERE g.status='pending' AND e.owner_id=? GROUP BY a.id,e.id,e.title,u.name,a.submitted_at ORDER BY a.submitted_at LIMIT 200`).all(req.user.id) });
+}));
+// Printable results report (PDF) for one exam: summary, distribution and one row per attempt. Same rules as the CSV: marks only once grading is complete.
+r.get('/exams/:id/report.pdf', A.requirePerm('export_data'), wrap(async (req, res) => {
+  const e = await exam(req), set = await SET.get(), pm = P.passMarkFor(e, set), eqs = await loadEqs(e.id);
+  const rows = await db.prepare(`SELECT a.attempt_no,a.status,a.submitted_at,a.score,a.total,a.grading_status,a.released_at,u.name,u.student_number FROM attempts a JOIN users u ON u.id=a.student_id WHERE a.exam_id=? ORDER BY lower(u.name),a.attempt_no`).all(e.id);
+  const graded = rows.filter(x => x.status !== 'in_progress' && x.grading_status === 'graded' && x.total > 0), ps = graded.map(x => x.score / x.total * 100), bins = Array(10).fill(0); ps.forEach(v => bins[Math.min(9, Math.floor(v / 10))]++);
+  const avg = ps.length ? Math.round(ps.reduce((a, b) => a + b, 0) / ps.length * 10) / 10 : null, passN = graded.filter(x => P.passFail(x.score, x.total, pm) === 'pass').length;
+  await audit(req.user, 'results.export_pdf', 'exam', e.id, { rows: rows.length });
+  PDF.send(res, `results-exam-${e.id}`, PDF.build({ title: e.title, subtitle: `${set.school_name} · Results report`,
+    meta: [['Teacher', req.user.name], ['Questions', `${eqs.length} (${Math.round(eqs.reduce((t, q) => t + q.marks, 0) * 100) / 100} marks)`], ['Pass mark', pm + '%'], ['Submissions', String(rows.filter(x => x.status !== 'in_progress').length)], ['Graded', String(graded.length)], ['Average', avg == null ? '-' : avg + '%'], ['Pass rate', graded.length ? Math.round(passN / graded.length * 1000) / 10 + '%' : '-'], ['Generated', PDF.when(Date.now(), set.timezone)]],
+    bars: graded.length ? [{ title: 'Score distribution (number of graded attempts)', items: bins.map((b, i) => ({ label: `${i * 10}-${i === 9 ? 100 : i * 10 + 9}%`, value: b, text: String(b) })) }] : [],
+    tables: [{ title: 'Results', head: ['Student', 'No.', 'Att.', 'Status', 'Submitted', 'Marks', '%', 'Result'], widths: [130, 60, 30, 70, 110, 55, 40, 50],
+      rows: rows.map(x => { const g = x.status !== 'in_progress' && x.grading_status === 'graded'; return [x.name, x.student_number || '', String(x.attempt_no), x.status === 'in_progress' ? 'in progress' : (g ? 'graded' : 'awaiting marking'), x.submitted_at ? PDF.when(x.submitted_at, set.timezone).replace(/ \(.*\)$/, '') : '-', g ? `${x.score}/${x.total}` : '-', g ? String(Math.round(x.score / x.total * 1000) / 10) : '-', g ? (P.passFail(x.score, x.total, pm) === 'pass' ? 'Pass' : 'Not passed') : '-']; }) }],
+    footer: `${set.product_name} · confidential: student results` }));
 }));
 module.exports = r;

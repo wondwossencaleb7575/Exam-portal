@@ -1,12 +1,13 @@
 {
   "name": "eagle-exam-portal",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "private": true,
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
+    "build": "node scripts/build.js",
     "migrate": "node --env-file-if-exists=.env scripts/migrate.js",
     "migrate:from-sqlite": "node --env-file-if-exists=.env scripts/migrate-from-sqlite.js",
     "test": "node --require ./tests/helpers/setup-db.js --test \"tests/*.test.js\"",
@@ -16,7 +17,8 @@
     "backup": "node --env-file-if-exists=.env scripts/backup.js",
     "verify-backup": "node scripts/verify-backup.js",
     "restore-test": "node --env-file-if-exists=.env scripts/restore-test.js",
-    "email:check": "node --env-file-if-exists=.env scripts/email-check.js"
+    "email:check": "node --env-file-if-exists=.env scripts/email-check.js",
+    "check": "node scripts/check.js"
   },
   "dependencies": {
     "compression": "^1.8.2",

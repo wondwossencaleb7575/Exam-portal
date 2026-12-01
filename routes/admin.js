@@ -32,11 +32,13 @@ async function resetPassword(actor, userId) {
   await audit(actor, 'user.password_reset', 'user', u.id, { email: u.email });
   return temp;
 }
+// Sort keys map to fixed SQL (never text from the request).
+const SORTS = { name: 'lower(name),id', '-name': 'lower(name) DESC,id', created: 'created,id', '-created': 'created DESC,id', last_login: 'last_login NULLS FIRST,id', '-last_login': 'last_login DESC NULLS LAST,id', role: 'role,lower(name)' };
 r.get('/users', wrap(async (req, res) => {
   const { page, size, offset } = paging(req), q = `%${String(req.query.q || '').trim()}%`, role = ['admin', 'teacher', 'student'].includes(req.query.role) ? req.query.role : null, status = ['active', 'suspended'].includes(req.query.status) ? req.query.status : null;
   const w = "WHERE status<>'deleted' AND (name ILIKE ? OR email ILIKE ? OR student_number ILIKE ?) AND (?::text IS NULL OR role=?) AND (?::text IS NULL OR status=?)", p = [q, q, q, role, role, status, status];
   const total = (await db.prepare(`SELECT COUNT(*) n FROM users ${w}`).get(...p)).n;
-  res.json({ total, page, size, items: (await db.prepare(`SELECT id,email,name,role,student_number,status,created,last_login,email_verified_at,otp_exempt FROM users ${w} ORDER BY role,name LIMIT ? OFFSET ?`).all(...p, size, offset)).map(u => ({ ...u, otp_required: OTP.requiredFor(u) })), otp_mode: OTP.config().mode });
+  res.json({ total, page, size, items: (await db.prepare(`SELECT id,email,name,role,student_number,status,created,last_login,email_verified_at,otp_exempt FROM users ${w} ORDER BY ${SORTS[req.query.sort] || 'role,name'} LIMIT ? OFFSET ?`).all(...p, size, offset)).map(u => ({ ...u, otp_required: OTP.requiredFor(u) })), otp_mode: OTP.config().mode });
 }));
 // Administrative user list for download: no password hashes, tokens or temporary credentials.
 r.get('/users/export.csv', wrap(async (req, res) => {
@@ -123,11 +125,136 @@ r.put('/settings', wrap(async (req, res) => { const { before, after } = await SE
 r.get('/health', wrap(async (req, res) => {
   const n = async t => (await db.prepare(`SELECT COUNT(*) n FROM ${t}`).get()).n;
   const last = await db.prepare("SELECT MAX(ts) t FROM audit WHERE action='system.db_check'").get();
-  res.json({ ok: true, uptime_s: Math.round(process.uptime()), db_bytes: (await db.prepare('SELECT pg_database_size(current_database()) n').get()).n, users: await n('users'), exams: await n('exams'), attempts_in_progress: (await db.prepare("SELECT COUNT(*) n FROM attempts WHERE status='in_progress'").get()).n, last_check: last?.t || null, node: process.version });
+  const t0 = process.hrtime.bigint(); await db.prepare('SELECT 1').get(); const dbMs = Math.round(Number(process.hrtime.bigint() - t0) / 1e5) / 10;
+  res.json({ ok: true, db_latency_ms: dbMs, latest_migration: (await db.prepare('SELECT MAX(version) v FROM schema_migrations').get()).v, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n,
+    sessions_active: (await db.prepare('SELECT COUNT(*) n FROM sessions WHERE expires>?').get(Date.now())).n, notifications_unread: (await db.prepare('SELECT COUNT(*) n FROM notifications WHERE read_at IS NULL').get()).n,
+    login_failures_24h: (await db.prepare('SELECT COUNT(*) n FROM login_failures WHERE ts>?').get(Date.now() - 864e5)).n, uptime_s: Math.round(process.uptime()), db_bytes: (await db.prepare('SELECT pg_database_size(current_database()) n').get()).n, users: await n('users'), exams: await n('exams'), attempts_in_progress: (await db.prepare("SELECT COUNT(*) n FROM attempts WHERE status='in_progress'").get()).n, last_check: last?.t || null, node: process.version });
 }));
 // Read-only consistency check of the database (see lib/backup.js). Backups themselves are made by Supabase and by `npm run backup` (docs/RECOVERY.md).
 r.post('/backup', wrap(async (req, res) => {
   const v = await B.check(db); await audit(req.user, 'system.db_check', 'system', null, { ok: v.ok, issues: v.issues.length });
   res.json({ verify: v });
 }));
+
+/* ===================================================== v4: overview, profiles, permissions, exam oversight ===================================================== */
+const INS = require('../lib/insights');
+const OPS = require('../lib/examOps');
+const PDF = require('../lib/pdf');
+const E = require('../lib/enroll');
+const N = require('../lib/notify');
+const P = require('../lib/policy');
+const { conflict, timeOrNull } = require('../lib/http');
+
+r.get('/overview', wrap(async (req, res) => res.json(await INS.adminOverview())));
+r.get('/report.pdf', wrap(async (req, res) => {
+  const o = await INS.adminOverview(), set = await SET.get();
+  await audit(req.user, 'report.export_pdf', 'system', null, { report: 'overview' });
+  PDF.send(res, 'platform-report', PDF.build({ title: 'Platform performance report', subtitle: set.school_name,
+    meta: [['Generated', PDF.when(Date.now(), set.timezone)], ['Students (active)', String(o.users.students)], ['Teachers (active)', String(o.users.teachers)], ['Exams', `${o.exams.total} total · ${o.exams.active} active · ${o.exams.completed} completed · ${o.exams.scheduled} scheduled · ${o.exams.draft} draft`],
+      ['Graded results', String(o.performance.results)], ['Average score', o.performance.average == null ? '-' : o.performance.average + '%'], ['Pass rate', o.performance.pass_rate == null ? '-' : o.performance.pass_rate + '%'], ['Grading backlog', `${o.attempts.grading_backlog} answers awaiting a teacher`]],
+    sections: [{ heading: 'How these figures are calculated', text: o.rules }],
+    bars: [{ title: 'Average score by subject', max: 100, items: o.subjects.map(s => ({ label: s.subject, value: s.average, suffix: '%' })) }].filter(b => b.items.length),
+    tables: [{ title: 'Subject performance', head: ['Subject', 'Exams', 'Results', 'Average %', 'Pass rate %'], widths: [170, 60, 60, 70, 70], rows: o.subjects.map(s => [s.subject, String(s.exams), String(s.results), String(s.average ?? '-'), String(s.pass_rate ?? '-')]) },
+      { title: 'Class performance', head: ['Class', 'Results', 'Average %', 'Pass rate %'], widths: [200, 70, 80, 80], rows: o.classes.map(c => [c.name, String(c.results), String(c.average ?? '-'), String(c.pass_rate ?? '-')]) },
+      { title: 'Participation in recent exams', head: ['Exam', 'Teacher', 'Eligible', 'Submitted', 'Rate %'], widths: [170, 110, 60, 60, 50], rows: o.participation.map(p => [p.title, p.owner, String(p.eligible), String(p.submitted), String(p.rate ?? '-')]) },
+      { title: 'Monthly trend', head: ['Month', 'Submissions', 'Average %'], widths: [120, 120, 120], rows: o.trend.map(t => [t.month, String(t.submissions), String(t.average ?? '-')]) }],
+    footer: `${set.product_name} · confidential` }));
+}));
+
+// One account's profile: details, permissions, classes, activity (audit entries by or about the account) and, for students, results.
+r.get('/users/:id', wrap(async (req, res) => {
+  const id = idOf(req.params.id), u = await db.prepare('SELECT id,email,name,role,student_number,status,created,last_login,email_verified_at,otp_exempt,must_change,permissions FROM users WHERE id=?').get(id);
+  if (!u || u.status === 'deleted') notFound();
+  const out = { user: { ...u, permissions: u.role === 'teacher' ? A.parsePerms(u.permissions) : null, otp_required: OTP.requiredFor(u) }, permission_labels: A.PERMS,
+    sessions: (await db.prepare('SELECT COUNT(*) n FROM sessions WHERE user_id=? AND expires>?').get(id, Date.now())).n,
+    classes: await db.prepare("SELECT c.id,c.name,c.section,c.academic_year,m.role FROM class_members m JOIN classes c ON c.id=m.class_id WHERE m.user_id=? ORDER BY c.archived,c.name").all(id),
+    activity: await db.prepare("SELECT id,ts,actor_email,action,resource,resource_id FROM audit WHERE actor_id=? OR (resource='user' AND resource_id=?) ORDER BY id DESC LIMIT 40").all(id, id) };
+  if (u.role === 'student') out.results = await INS.studentReport(req.user, id);
+  if (u.role === 'teacher') out.exams = await db.prepare("SELECT id,title,status,updated FROM exams WHERE owner_id=? ORDER BY updated DESC LIMIT 30").all(id);
+  res.json(out);
+}));
+r.patch('/users/:id/permissions', wrap(async (req, res) => {
+  const id = idOf(req.params.id), u = await db.prepare('SELECT id,role,status,permissions FROM users WHERE id=?').get(id);
+  if (!u || u.status === 'deleted') notFound(); if (u.role !== 'teacher') fail('Permissions apply to teacher accounts only. Administrators always have every permission.');
+  const before = A.parsePerms(u.permissions), after = { ...before };
+  for (const k of Object.keys(A.PERMS)) if (req.body[k] !== undefined) after[k] = !!req.body[k];
+  await db.prepare('UPDATE users SET permissions=? WHERE id=?').run(JSON.stringify(after), id);
+  await audit(req.user, 'user.permissions', 'user', id, { before, after }); res.json({ permissions: after });
+}));
+
+// ---- Exam oversight. Administrators see and manage every exam's status and schedule. Question content stays with the owning teacher
+// (who writes, marks and answers for it); an administrator can create a draft and assign it to a teacher. Marks are never edited here. ----
+const anyExam = async req => { const e = await db.prepare('SELECT * FROM exams WHERE id=?').get(idOf(req.params.id)); if (!e) notFound(); return e; };
+r.get('/exams', wrap(async (req, res) => {
+  const { page, size, offset } = paging(req, 25, 100), w = ['true'], p = [];
+  if (req.query.q) { w.push("(e.title ILIKE ? OR u.name ILIKE ?)"); p.push(`%${String(req.query.q).trim()}%`, `%${String(req.query.q).trim()}%`); }
+  if (Number(req.query.owner_id)) { w.push('e.owner_id=?'); p.push(Number(req.query.owner_id)); }
+  if (Number(req.query.subject_id)) { w.push('e.subject_id=?'); p.push(Number(req.query.subject_id)); }
+  if (req.query.year) { w.push('lower(e.academic_year)=lower(?)'); p.push(String(req.query.year)); }
+  const sub = c => `(SELECT COUNT(*) FROM attempts a WHERE a.exam_id=e.id AND ${c})`;
+  let rows = (await db.prepare(`SELECT e.id,e.title,e.status,e.opens,e.closes,e.minutes,e.pass_mark,e.academic_year,e.term,e.cancelled_at,e.updated,e.published_at,u.name owner,u.id owner_id,s.name subject,
+      (SELECT COUNT(*) FROM exam_questions q WHERE q.exam_id=e.id) questions, ${sub("a.status<>'in_progress'")} submitted, ${sub("a.status='in_progress'")} in_progress, ${sub("a.status<>'in_progress' AND a.grading_status='pending'")} pending
+    FROM exams e JOIN users u ON u.id=e.owner_id LEFT JOIN subjects s ON s.id=e.subject_id WHERE ${w.join(' AND ')} ORDER BY e.updated DESC`).all(...p)).map(e => ({ ...e, phase: OPS.phase(e) }));
+  if (req.query.phase) rows = rows.filter(e => e.phase === req.query.phase || (req.query.phase === 'cancelled' && e.cancelled_at));
+  res.json({ total: rows.length, page, size, items: rows.slice(offset, offset + size),
+    facets: { teachers: await db.prepare("SELECT id,name FROM users WHERE role='teacher' AND status<>'deleted' ORDER BY lower(name)").all(), subjects: await db.prepare('SELECT id,name FROM subjects WHERE archived=0 ORDER BY name').all() } });
+}));
+r.post('/exams', wrap(async (req, res) => {
+  const owner = Number(req.body.owner_id), t = owner && await db.prepare("SELECT id,name FROM users WHERE id=? AND role='teacher' AND status='active'").get(owner);
+  if (!t) fail('Choose an active teacher to own the exam (they will add questions and mark it).');
+  const title = text(req.body.title, 120, { min: 1, label: 'Title' }), sid = Number(req.body.subject_id) || null; if (sid && !await db.prepare('SELECT 1 FROM subjects WHERE id=?').get(sid)) fail('Unknown subject.');
+  const minutes = Math.floor(Number(req.body.minutes) || 30); if (!(minutes >= 1 && minutes <= 600)) fail('Duration must be between 1 and 600 minutes.');
+  const opens = timeOrNull(req.body.opens), closes = timeOrNull(req.body.closes); if (opens && closes && closes <= opens) fail('The closing time must be after the opening time.');
+  const pm = req.body.pass_mark === '' || req.body.pass_mark == null ? null : Number(req.body.pass_mark); if (pm != null && !(pm >= 0 && pm <= 100)) fail('The pass mark must be between 0 and 100 percent.');
+  const now = Date.now(), id = (await db.prepare('INSERT INTO exams(owner_id,subject_id,title,instructions,minutes,opens,closes,pass_mark,academic_year,term,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id')
+    .run(t.id, sid, title, text(req.body.instructions, 5000), minutes, opens, closes, pm, text(req.body.academic_year, 20) || null, text(req.body.term, 30) || null, now, now)).lastInsertRowid;
+  await audit(req.user, 'exam.create', 'exam', id, { owner_id: t.id, by_admin: true });
+  await N.notifySafe([t.id], { kind: 'system', title: `New exam assigned to you: ${title}`, body: `${req.user.name} created this draft for you. Add the questions and publish it when it is ready.`, link: `#/t/exam/${id}/edit` });
+  res.json({ id });
+}));
+r.get('/exams/:id', wrap(async (req, res) => {
+  const e = await anyExam(req), set = await SET.get(), pm = P.passMarkFor(e, set);
+  const eqs = await db.prepare('SELECT type,marks,topic,difficulty,subject_id FROM exam_questions WHERE exam_id=? ORDER BY pos').all(e.id);
+  const cnt = async c => (await db.prepare(`SELECT COUNT(*) n FROM attempts WHERE exam_id=? AND ${c}`).get(e.id)).n;
+  const results = (await db.prepare(`SELECT a.id,a.attempt_no,a.status,a.submitted_at,a.score,a.total,a.grading_status,a.released_at,u.name,u.student_number,
+      (SELECT COUNT(*) FROM attempt_events v WHERE v.attempt_id=a.id AND v.kind IN ('multi_session')) multi_session
+    FROM attempts a JOIN users u ON u.id=a.student_id WHERE a.exam_id=? ORDER BY lower(u.name),a.attempt_no LIMIT 500`).all(e.id)).map(a => { const g = a.grading_status === 'graded' && a.status !== 'in_progress' && a.total > 0; return { ...a, percent: g ? Math.round(a.score / a.total * 1000) / 10 : null, result: g ? P.passFail(a.score, a.total, pm) : null }; });
+  res.json({ exam: { ...e, phase: OPS.phase(e), access_code: undefined, access_code_set: !!e.access_code, blueprint: JSON.parse(e.blueprint || '[]') },
+    owner: await db.prepare('SELECT id,name,email FROM users WHERE id=?').get(e.owner_id), subject: e.subject_id ? (await db.prepare('SELECT name FROM subjects WHERE id=?').get(e.subject_id))?.name : null,
+    classes: await db.prepare('SELECT c.id,c.name,c.section FROM exam_classes ec JOIN classes c ON c.id=ec.class_id WHERE ec.exam_id=? ORDER BY c.name').all(e.id),
+    questions: eqs.length, total_marks: Math.round(eqs.reduce((s, q) => s + q.marks, 0) * 100) / 100, pass_mark: pm,
+    by_type: eqs.reduce((m, q) => { m[q.type] = (m[q.type] || 0) + 1; return m; }, {}), blueprint_report: await OPS.blueprintReport(e, eqs),
+    summary: { eligible: (await E.summary(e.id)).eligible, in_progress: await cnt("status='in_progress'"), submitted: await cnt("status<>'in_progress'"), pending: await cnt("status<>'in_progress' AND grading_status='pending'"), finalized: await cnt('finalized_at IS NOT NULL'), released: await cnt('released_at IS NOT NULL') },
+    results });
+}));
+r.patch('/exams/:id', wrap(async (req, res) => {
+  const e = await anyExam(req), b = req.body || {};
+  if (e.status === 'draft') {
+    const minutes = b.minutes !== undefined ? Math.floor(Number(b.minutes)) : e.minutes; if (!(minutes >= 1 && minutes <= 600)) fail('Duration must be between 1 and 600 minutes.');
+    const ma = b.max_attempts !== undefined ? Math.floor(Number(b.max_attempts)) : e.max_attempts; if (!(ma >= 1 && ma <= 5)) fail('Attempts must be between 1 and 5.');
+    const opens = 'opens' in b ? timeOrNull(b.opens) : e.opens, closes = 'closes' in b ? timeOrNull(b.closes) : e.closes; if (opens && closes && closes <= opens) fail('The closing time must be after the opening time.');
+    const pm = b.pass_mark === undefined ? e.pass_mark : (b.pass_mark === '' || b.pass_mark === null ? null : Number(b.pass_mark)); if (pm != null && !(pm >= 0 && pm <= 100)) fail('The pass mark must be between 0 and 100 percent.');
+    const title = b.title !== undefined ? text(b.title, 120, { min: 1, label: 'Title' }) : e.title, ins = b.instructions !== undefined ? text(b.instructions, 5000) : e.instructions;
+    await db.prepare('UPDATE exams SET title=?,instructions=?,minutes=?,max_attempts=?,opens=?,closes=?,pass_mark=?,updated=? WHERE id=?').run(title, ins, minutes, ma, opens, closes, pm, Date.now(), e.id);
+    await audit(req.user, 'exam.update', 'exam', e.id, { by_admin: true, before: { title: e.title, minutes: e.minutes, max_attempts: e.max_attempts, opens: e.opens, closes: e.closes, pass_mark: e.pass_mark }, after: { title, minutes, max_attempts: ma, opens, closes, pass_mark: pm } });
+    return res.json({ ok: true });
+  }
+  res.json(await OPS.updateSettings(req.user, e, b));
+}));
+const act = (name, fn) => r.post('/exams/:id/' + name, wrap(async (req, res) => res.json(await fn(req, await anyExam(req)))));
+act('close', async (req, e) => { if (e.status !== 'published') conflict('Only published exams can be closed.'); await db.prepare("UPDATE exams SET status='closed',updated=? WHERE id=?").run(Date.now(), e.id); await audit(req.user, 'exam.close', 'exam', e.id, { by_admin: true }); return { ok: true }; });
+act('reopen', async (req, e) => { if (e.status !== 'closed') conflict('Only closed exams can be reopened.'); if (e.cancelled_at) conflict('A cancelled exam cannot be reopened.'); await db.prepare("UPDATE exams SET status='published',updated=? WHERE id=?").run(Date.now(), e.id); await audit(req.user, 'exam.reopen', 'exam', e.id, { by_admin: true }); return { ok: true }; });
+act('archive', async (req, e) => { if (e.status === 'published') conflict('Close the exam before archiving it.'); await db.prepare("UPDATE exams SET status='archived',updated=? WHERE id=?").run(Date.now(), e.id); await audit(req.user, 'exam.archive', 'exam', e.id, { by_admin: true }); return { ok: true }; });
+act('unpublish', async (req, e) => OPS.unpublish(req.user, e.id));
+act('cancel', async (req, e) => OPS.cancel(req.user, e.id, req.body.reason));
+act('publish', async (req, e) => {
+  if (e.status !== 'draft') conflict('Only drafts can be published.');
+  const { examIssues } = require('../lib/validate'), { loadEqs } = require('../lib/grading');
+  const eqs = await loadEqs(e.id), cls = (await db.prepare('SELECT COUNT(*) n FROM exam_classes WHERE exam_id=?').get(e.id)).n + await E.directCount(e.id), issues = await examIssues(e, eqs, cls);
+  if (issues.length) throw new HttpError(400, 'Fix these problems before publishing.', { issues });
+  const nq = eqs.filter(q => !q.source_qid).length; if (nq) fail('Some questions are not in the teacher\'s question bank yet. Ask the owning teacher to publish this exam from their editor.');
+  await db.prepare("UPDATE exams SET status='published',published_at=?,updated=?,version=version+1 WHERE id=? AND status='draft'").run(Date.now(), Date.now(), e.id);
+  await audit(req.user, 'exam.publish', 'exam', e.id, { by_admin: true, questions: eqs.length }); return { ok: true, notified: await OPS.announcePublished(e) };
+});
+
 module.exports = r; module.exports.createUser = createUser; module.exports.resetPassword = resetPassword;

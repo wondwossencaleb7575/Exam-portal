@@ -6,25 +6,27 @@ const { audit } = require('../lib/audit');
 const SET = require('../lib/settings');
 const OTP = require('../lib/otp');
 const r = express.Router();
-const fails = new Map(); // login throttling by ip and by email
-setInterval(() => { const n = Date.now(); for (const [k, v] of fails) if (n - v.at > 600000) fails.delete(k); }, 60000).unref();
 // Wrong-password limits. Per ACCOUNT (default 8 per 10 minutes) is the real brute-force defence. Per network address is only a brake on one machine
 // trying many accounts, and a whole school often shares ONE public address: a class typing its first temporary passwords can easily make 30 honest
 // mistakes in 10 minutes, so the address limit is generous by default and tunable (LOGIN_MAX_FAILS_PER_IP / LOGIN_MAX_FAILS_PER_ACCOUNT).
 const envInt = (name, def, lo, hi) => { const v = Number(process.env[name]); return process.env[name] !== undefined && process.env[name] !== '' && Number.isInteger(v) && v >= lo && v <= hi ? v : def; };
 const maxFailsIp = () => envInt('LOGIN_MAX_FAILS_PER_IP', 150, 10, 5000), maxFailsAccount = () => envInt('LOGIN_MAX_FAILS_PER_ACCOUNT', 8, 3, 50);
-const hit = k => { const t = fails.get(k); return t && Date.now() - t.at <= 600000 ? t : null; };
-const miss = k => { const t = hit(k) || { n: 0, at: Date.now() }; t.n++; fails.set(k, t); };
+// v4: the counters live in the DATABASE (login_failures), keyed by a secret-keyed hash (never a raw address or e-mail), so the limits hold
+// across restarts and across the many short-lived processes of a serverless host. Window: 10 minutes.
+const WINDOW = 600000;
+const keyOf = (scope, v) => OTP.ipHashOf(scope + ':' + v);
+const failsIn = async (scope, key) => (await db.prepare('SELECT COUNT(*) n FROM login_failures WHERE scope=? AND key_hash=? AND ts>?').get(scope, key, Date.now() - WINDOW)).n;
+const miss = async (kIp, kEm) => { const now = Date.now(); await db.prepare("INSERT INTO login_failures(ts,scope,key_hash) VALUES(?,'ip',?),(?,'account',?)").run(now, kIp, now, kEm); };
 
 r.post('/login', wrap(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase(), pw = String(req.body.password || '');
-  const kIp = 'ip:' + req.ip, kEm = 'em:' + email;
-  if ((hit(kIp)?.n || 0) >= maxFailsIp() || (hit(kEm)?.n || 0) >= maxFailsAccount()) throw new HttpError(429, 'Too many attempts. Please wait 10 minutes and try again.');
+  const kIp = keyOf('ip', req.ip), kEm = keyOf('account', email);
+  if (await failsIn('ip', kIp) >= maxFailsIp() || await failsIn('account', kEm) >= maxFailsAccount()) throw new HttpError(429, 'Too many attempts. Please wait 10 minutes and try again.');
   const u = await db.prepare('SELECT * FROM users WHERE email=?').get(email);
   const ok = await A.verifyPw(pw, u ? u.pw_hash : await A.DUMMY);
-  if (!u || !ok) { miss(kIp); miss(kEm); throw new HttpError(401, 'Wrong email or password.'); }
+  if (!u || !ok) { await miss(kIp, kEm); throw new HttpError(401, 'Wrong email or password.'); }
   if (u.status !== 'active') throw new HttpError(403, 'This account is not active. Contact your teacher or administrator.');
-  fails.delete(kEm);
+  await db.prepare("DELETE FROM login_failures WHERE scope='account' AND key_hash=?").run(kEm);
   // Password accepted. If this account must also prove control of its mailbox, STOP HERE: e-mail a code and hand the browser only the
   // restricted challenge cookie. No session exists until POST /api/auth/otp/verify succeeds, so no protected route can be reached.
   if (OTP.requiredFor(u)) {

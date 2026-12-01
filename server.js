@@ -57,6 +57,8 @@ app.use('/api', (req, res, next) => {
 });
 
 // ---- start-up: verify the database schema, then create the first administrator if there are no accounts. Requests wait for this. ----
+// The newest migration this code needs. Starting new code on an older database would fail in confusing ways, so say exactly what to do.
+const REQUIRED_MIGRATION = '20261201000000';
 async function bootstrap() {
   const info = await dbCheck(); // throws a clear message if the migrations have not been applied
   if (!await db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
@@ -66,25 +68,32 @@ async function bootstrap() {
     await audit(null, 'system.bootstrap', 'user', null, { email });
     console.log(env ? `Created administrator ${email}` : `\n  FIRST RUN: administrator ${email}\n  Temporary password: ${pw}\n  (You must change it at first sign-in. This is shown only once.)\n`);
   }
+  if (!await db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(REQUIRED_MIGRATION)) throw new Error(`The database is missing migration ${REQUIRED_MIGRATION} (platform v4). Apply it first: npm run migrate (see docs/UPGRADE_V4.md).`);
   return info;
 }
-// HOTFIX 2026-12-02: the start-up check is RETRIED. One failure (database slow or briefly unreachable while a serverless instance
-// started) used to be cached for the life of the instance, which then answered 503 to every request although the database was fine.
-const BOOT_RETRY_MS = Math.max(1000, Number(process.env.BOOT_RETRY_MS) || 5000);
-let ready = bootstrap(), bootFailedAt = 0;
-const watchBoot = p => p.then(() => { bootFailedAt = 0; }, e => { bootFailedAt = Date.now(); log('error', 'start-up check failed', { err: e.message }); });
-watchBoot(ready);
-function whenReady() {
-  if (bootFailedAt && Date.now() - bootFailedAt >= BOOT_RETRY_MS) { bootFailedAt = 0; ready = bootstrap(); watchBoot(ready); }
-  return ready;
-}
+const ready = bootstrap(); ready.catch(e => log('error', 'start-up check failed', { err: e.message }));
 // Health check for load balancers and uptime monitors: proves the process is up AND the database answers. No secrets, no data.
 app.get('/api/health', async (req, res) => {
   try { await db.prepare('SELECT 1').get(); res.json({ ok: true, version: VERSION, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n }); }
   catch (e) { log('error', 'health check failed', { err: e.message }); res.status(503).json({ ok: false }); }
 });
 // Everything below needs the database to be ready (an outage or a missing migration answers 503, not a hung request or a stack trace).
-app.use('/api', (req, res, next) => whenReady().then(() => next(), () => next(new HttpError(503, 'The service is starting or the database is unavailable. Please try again in a moment.'))));
+app.use('/api', (req, res, next) => ready.then(() => next(), () => next(new HttpError(503, 'The service is starting or the database is unavailable. Please try again in a moment.'))));
+// ---- housekeeping without timers. Serverless hosts (Vercel) freeze a function between requests, so setInterval cannot be relied on there.
+// Every API request may trigger the same idempotent sweeps the timers run, at most once per interval per process. They never delay the
+// request (not awaited) and are safe to run concurrently with the timers or another instance (each one locks the rows it changes).
+const lastRun = { expire: 0, sessions: 0 };
+app.use('/api', (req, res, next) => {
+  const now = Date.now();
+  if (now - lastRun.expire > 15000) { lastRun.expire = now; ready.then(() => sweepExpired()).catch(e => log('error', 'sweep failed', { err: e.message })); }
+  if (now - lastRun.sessions > 600000) { lastRun.sessions = now; ready.then(async () => { await A.sweepSessions(); await OTP.sweep(); await housekeeping(now); }).catch(e => log('error', 'housekeeping failed', { err: e.message })); }
+  next();
+});
+// Old wrong-password counters (kept 1 day) and read notifications older than 180 days are removed. Unread ones and all exam data are kept.
+async function housekeeping(now = Date.now()) {
+  await db.prepare('DELETE FROM login_failures WHERE ts<?').run(now - 864e5);
+  await db.prepare('DELETE FROM notifications WHERE read_at IS NOT NULL AND created<?').run(now - 180 * 864e5);
+}
 app.get('/api/settings', async (req, res, next) => { try { res.json(await require('./lib/settings').get()); } catch (e) { next(e); } });
 // (public settings: branding, time zone, terms; nothing secret)
 app.use('/api/auth', require('./routes/auth'));
@@ -95,10 +104,14 @@ app.use('/api/questions', require('./routes/bank'));
 app.use('/api/images', require('./routes/images'));
 app.use('/api/exams', require('./routes/exams'));
 app.use('/api/student', require('./routes/student'));
+app.use('/api/notifications', require('./routes/notifications'));
+app.use('/api/academics', require('./routes/academics'));
+app.use('/api/search', require('./routes/search'));
+app.use('/api/insights', require('./routes/insights'));
 app.use('/api', require('./routes/results')); // /dashboard, /exams/:id/results, /attempts/:id ...
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
-app.use('/katex', express.static(path.join(__dirname, 'node_modules/katex/dist'), { maxAge: '7d' }));
+app.use('/katex', express.static(path.join(__dirname, 'node_modules/katex/dist'), { maxAge: '7d' })); // `npm run build` also copies it to public/katex for static hosting (Vercel)
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: '5m' }));
 
 // PostgreSQL / connection errors -> a safe, honest answer. Messages never contain SQL, table names or parameters (those stay in the server log).
@@ -127,9 +140,9 @@ function start(port = PORT) {
   const timers = [setInterval(async () => { if (sweeping) return; sweeping = true; try { await ready; await sweepExpired(); } catch (e) { log('error', 'sweep failed', { err: e.message }); } finally { sweeping = false; } }, 15000)];
   timers.push(setInterval(async () => { try { await ready; await A.sweepSessions(); } catch (e) { log('error', 'session sweep failed', { err: e.message }); } }, 600000)); // expired sign-in sessions
   timers.push(setInterval(async () => { try { await ready; await OTP.sweep(); } catch (e) { log('error', 'otp sweep failed', { err: e.message }); } }, 60000)); // expired codes and old rate-limit counters
+  timers.push(setInterval(async () => { try { await ready; await housekeeping(); } catch (e) { log('error', 'housekeeping failed', { err: e.message }); } }, 3600000));
   timers.forEach(t => t.unref()); return srv;
 }
-module.exports = { app, start };
 if (require.main === module) {
   const srv = start(); let closing = false;
   // Report the email-verification setup once, and (if enforced) prove the Gmail login works NOW rather than at the first sign-in.
@@ -147,13 +160,6 @@ if (require.main === module) {
   process.on('SIGTERM', () => stop('SIGTERM')); process.on('SIGINT', () => stop('SIGINT'));
   process.on('unhandledRejection', e => log('error', 'unhandled rejection', { err: String(e?.message || e) }));
 }
-// Export the app for Vercel serverless functions
-module.exports = app;
-
-// Only listen locally if not running on Vercel
-if (process.env.NODE_ENV !== 'production') {
-  const PORT = process.env.PORT || 3000;
-  app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
-  });
-}
+// Vercel (zero-config Express) imports this file and uses the exported app as one serverless function. Keep `app` and `start`
+// available as properties so the test-suite and `node server.js` keep working: exporting a bare app used to break both.
+module.exports = Object.assign(app, { app, start });

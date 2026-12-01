@@ -26,6 +26,7 @@ const hex = b => '\\x' + Buffer.from(b).toString('hex');
   // ---- read and reshape every durable table ----
   const data = {}, notes = [];
   for (const t of B.TABLES) {
+    if (t.optional) { data[t.name] = []; continue; } // v4 tables never existed in the SQLite versions
     const rows = src.prepare(`SELECT * FROM ${t.name}`).all().map(r => ({ ...r }));
     for (const r of rows) for (const k of Object.keys(r)) { if (r[k] instanceof Uint8Array) r[k] = hex(r[k]); if (typeof r[k] === 'bigint') r[k] = Number(r[k]); }
     if (t.name === 'users') for (const u of rows) { const lo = String(u.email).toLowerCase(); if (lo !== u.email) { notes.push(`user ${u.id}: e-mail lower-cased`); u.email = lo; } }
