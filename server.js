@@ -71,14 +71,24 @@ async function bootstrap() {
   if (!await db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(REQUIRED_MIGRATION)) throw new Error(`The database is missing migration ${REQUIRED_MIGRATION} (platform v4). Apply it first: npm run migrate (see docs/UPGRADE_V4.md).`);
   return info;
 }
-const ready = bootstrap(); ready.catch(e => log('error', 'start-up check failed', { err: e.message }));
+// The start-up check is RETRIED. A single failure (the database slow or briefly unreachable while a serverless instance starts) used to be
+// cached for the life of the process, so that instance answered 503 to every request even after the database was fine again.
+// Now a failed check is run again on a later request, at most once every BOOT_RETRY_MS (default 5 s).
+const BOOT_RETRY_MS = Math.max(1000, Number(process.env.BOOT_RETRY_MS) || 5000);
+let ready = bootstrap(), bootFailedAt = 0;
+const watchBoot = p => p.then(() => { bootFailedAt = 0; }, e => { bootFailedAt = Date.now(); log('error', 'start-up check failed', { err: e.message }); });
+watchBoot(ready);
+function whenReady() {
+  if (bootFailedAt && Date.now() - bootFailedAt >= BOOT_RETRY_MS) { bootFailedAt = 0; ready = bootstrap(); watchBoot(ready); }
+  return ready;
+}
 // Health check for load balancers and uptime monitors: proves the process is up AND the database answers. No secrets, no data.
 app.get('/api/health', async (req, res) => {
   try { await db.prepare('SELECT 1').get(); res.json({ ok: true, version: VERSION, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n }); }
   catch (e) { log('error', 'health check failed', { err: e.message }); res.status(503).json({ ok: false }); }
 });
 // Everything below needs the database to be ready (an outage or a missing migration answers 503, not a hung request or a stack trace).
-app.use('/api', (req, res, next) => ready.then(() => next(), () => next(new HttpError(503, 'The service is starting or the database is unavailable. Please try again in a moment.'))));
+app.use('/api', (req, res, next) => whenReady().then(() => next(), () => next(new HttpError(503, 'The service is starting or the database is unavailable. Please try again in a moment.'))));
 // ---- housekeeping without timers. Serverless hosts (Vercel) freeze a function between requests, so setInterval cannot be relied on there.
 // Every API request may trigger the same idempotent sweeps the timers run, at most once per interval per process. They never delay the
 // request (not awaited) and are safe to run concurrently with the timers or another instance (each one locks the rows it changes).
