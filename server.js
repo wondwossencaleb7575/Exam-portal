@@ -68,14 +68,23 @@ async function bootstrap() {
   }
   return info;
 }
-const ready = bootstrap(); ready.catch(e => log('error', 'start-up check failed', { err: e.message }));
+// HOTFIX 2026-12-02: the start-up check is RETRIED. One failure (database slow or briefly unreachable while a serverless instance
+// started) used to be cached for the life of the instance, which then answered 503 to every request although the database was fine.
+const BOOT_RETRY_MS = Math.max(1000, Number(process.env.BOOT_RETRY_MS) || 5000);
+let ready = bootstrap(), bootFailedAt = 0;
+const watchBoot = p => p.then(() => { bootFailedAt = 0; }, e => { bootFailedAt = Date.now(); log('error', 'start-up check failed', { err: e.message }); });
+watchBoot(ready);
+function whenReady() {
+  if (bootFailedAt && Date.now() - bootFailedAt >= BOOT_RETRY_MS) { bootFailedAt = 0; ready = bootstrap(); watchBoot(ready); }
+  return ready;
+}
 // Health check for load balancers and uptime monitors: proves the process is up AND the database answers. No secrets, no data.
 app.get('/api/health', async (req, res) => {
   try { await db.prepare('SELECT 1').get(); res.json({ ok: true, version: VERSION, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n }); }
   catch (e) { log('error', 'health check failed', { err: e.message }); res.status(503).json({ ok: false }); }
 });
 // Everything below needs the database to be ready (an outage or a missing migration answers 503, not a hung request or a stack trace).
-app.use('/api', (req, res, next) => ready.then(() => next(), () => next(new HttpError(503, 'The service is starting or the database is unavailable. Please try again in a moment.'))));
+app.use('/api', (req, res, next) => whenReady().then(() => next(), () => next(new HttpError(503, 'The service is starting or the database is unavailable. Please try again in a moment.'))));
 app.get('/api/settings', async (req, res, next) => { try { res.json(await require('./lib/settings').get()); } catch (e) { next(e); } });
 // (public settings: branding, time zone, terms; nothing secret)
 app.use('/api/auth', require('./routes/auth'));
