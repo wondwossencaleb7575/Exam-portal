@@ -166,6 +166,7 @@ test('an administrator and an already-deactivated account can be permanently del
 test('the LAST active administrator can never be removed: by the API, the old PATCH route, or even direct SQL', async () => {
   assert.equal((await one("SELECT COUNT(*)::int n FROM users WHERE role='admin' AND status='active'")).n, 1);
   const extra = await mk('admin', 'Temp Admin'); // a second administrator, only to be able to ask the question through the API
+  await adminQuery('UPDATE users SET is_owner=1 WHERE id=$1', [extra.id]); // school ownership: only an OWNER may act on another administrator
   ok(await extra.c.post(`/api/admin/users/${A.id}/deactivate`)); assert.equal((await A.admin.get('/api/admin/users')).status, 401);                  // A is now deactivated; extra is the only active admin
   assert.equal((await extra.c.post(`/api/admin/users/${extra.id}/deactivate`)).status, 409);                                                         // self
   await assert.rejects(adminQuery("UPDATE users SET status='suspended' WHERE id=$1", [extra.id]), /last active administrator/);                       // database guard

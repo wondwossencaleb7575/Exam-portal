@@ -1,7 +1,7 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
-const { db, check: dbCheck, close: dbClose } = require('./lib/db');
+const { db, tx, check: dbCheck, close: dbClose } = require('./lib/db');
 const A = require('./lib/auth');
 const { HttpError } = require('./lib/http');
 const { sweepExpired } = require('./lib/grading');
@@ -58,17 +58,21 @@ app.use('/api', (req, res, next) => {
 
 // ---- start-up: verify the database schema, then create the first administrator if there are no accounts. Requests wait for this. ----
 // The newest migration this code needs. Starting new code on an older database would fail in confusing ways, so say exactly what to do.
-const REQUIRED_MIGRATION = '20261201000000';
+const REQUIRED_MIGRATION = '20261204000000';
 async function bootstrap() {
   const info = await dbCheck(); // throws a clear message if the migrations have not been applied
-  if (!await db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
-    const email = (process.env.ADMIN_EMAIL || 'admin@eagle.local').toLowerCase(), env = process.env.ADMIN_PASSWORD;
-    const pw = env || A.tempPassword();
-    await db.prepare("INSERT INTO users(email,name,role,pw_hash,must_change,created) VALUES(?,?,'admin',?,?,?)").run(email, 'Administrator', await A.hashPw(pw), env ? 0 : 1, Date.now());
-    await audit(null, 'system.bootstrap', 'user', null, { email });
-    console.log(env ? `Created administrator ${email}` : `\n  FIRST RUN: administrator ${email}\n  Temporary password: ${pw}\n  (You must change it at first sign-in. This is shown only once.)\n`);
-  }
-  if (!await db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(REQUIRED_MIGRATION)) throw new Error(`The database is missing migration ${REQUIRED_MIGRATION} (platform v4). Apply it first: npm run migrate (see docs/UPGRADE_V4.md).`);
+  if (!await db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(REQUIRED_MIGRATION)) throw new Error(`The database is missing migration ${REQUIRED_MIGRATION} (school ownership). Apply it first: npm run migrate (see docs/SCHOOL_OWNERSHIP.md).`);
+  // The first administrator is NEVER created from hosting settings in production, and no password is ever printed: the school creates
+  // its own owner account on the one-time setup page (lib/setup.js), protected by its own SETUP_TOKEN.
+  // Local development and the automated tests only: ADMIN_EMAIL + ADMIN_PASSWORD create an owner on an empty database.
+  if (process.env.NODE_ENV !== 'production' && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD && !await db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
+    const email = process.env.ADMIN_EMAIL.toLowerCase();
+    await tx(async () => {
+      const id = (await db.prepare("INSERT INTO users(email,name,role,pw_hash,must_change,is_owner,created) VALUES(?,?,'admin',?,0,1,?) ON CONFLICT DO NOTHING RETURNING id").run(email, 'Administrator', await A.hashPw(process.env.ADMIN_PASSWORD), Date.now())).lastInsertRowid;
+      if (id) { await db.prepare('UPDATE school_settings SET setup_completed_at=?, setup_completed_by=? WHERE id=1 AND setup_completed_at IS NULL').run(Date.now(), id); await audit(null, 'system.bootstrap', 'user', id, { email, mode: 'development' }); }
+    });
+    log('info', 'development: created the owner account from ADMIN_EMAIL', { email });
+  } else if (!await db.prepare("SELECT 1 FROM users WHERE status<>'deleted' LIMIT 1").get()) log('info', 'no accounts yet: open the portal and complete the one-time setup (#/setup)');
   return info;
 }
 // The start-up check is RETRIED. A single failure (the database slow or briefly unreachable while a serverless instance starts) used to be
@@ -102,10 +106,12 @@ app.use('/api', (req, res, next) => {
 // Old wrong-password counters (kept 1 day) and read notifications older than 180 days are removed. Unread ones and all exam data are kept.
 async function housekeeping(now = Date.now()) {
   await db.prepare('DELETE FROM login_failures WHERE ts<?').run(now - 864e5);
+  await require('./lib/support').expireDue(now); // support access ends on time even if nobody signs in
   await db.prepare('DELETE FROM notifications WHERE read_at IS NOT NULL AND created<?').run(now - 180 * 864e5);
 }
 app.get('/api/settings', async (req, res, next) => { try { res.json(await require('./lib/settings').get()); } catch (e) { next(e); } });
 // (public settings: branding, time zone, terms; nothing secret)
+app.use('/api/setup', require('./routes/setup'));
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/classes', require('./routes/classes'));

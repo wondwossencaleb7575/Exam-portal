@@ -79,6 +79,7 @@ r.post('/:id/members', staff, wrap(async (req, res) => {
   const c = await cls(req), u = await db.prepare('SELECT * FROM users WHERE email=?').get(String(req.body.email || '').trim().toLowerCase());
   if (!u) fail('No account with that email. Use "Import students" to create accounts.');
   if (u.role === 'admin') fail('Administrators cannot be class members.');
+  if (u.role === 'support') fail('Support accounts cannot be class members.');
   if (u.role === 'teacher' && req.user.role !== 'admin') forbidden('Only an administrator can add teachers to a class.');
   await db.prepare('INSERT INTO class_members(class_id,user_id,role) VALUES(?,?,?) ON CONFLICT DO NOTHING').run(c.id, u.id, u.role);
   await audit(req.user, 'class.member_add', 'class', c.id, { user: u.email }); res.json({ ok: true });

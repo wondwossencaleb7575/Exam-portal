@@ -185,13 +185,18 @@ function render(html, { title = 'Eagle Labs Exam Portal', home = false, keepLoad
 // Navigation per role. [hash, label, icon, section]. The first entry is the role's home.
 const NAV = {
   admin: [['#/a', 'Overview', 'home', 'Platform'], ['#/a/exams', 'Exams', 'exam', 'Platform'], ['#/a/users', 'Users', 'users', 'People'], ['#/a/students', 'Students', 'grade', 'People'], ['#/a/classes', 'Classes', 'classes', 'Academics'], ['#/a/academics', 'Years & subjects', 'calendar', 'Academics'],
-    ['#/announcements', 'Announcements', 'megaphone', 'Communication'], ['#/a/audit', 'Audit log', 'shield', 'System'], ['#/a/settings', 'Settings', 'settings', 'System'], ['#/a/system', 'System health', 'pulse', 'System']],
+    ['#/announcements', 'Announcements', 'megaphone', 'Communication'], ['#/a/audit', 'Audit log', 'shield', 'System'], ['#/a/support', 'Support access', 'key', 'System'], ['#/a/settings', 'Settings', 'settings', 'System'], ['#/a/system', 'System health', 'pulse', 'System']],
   teacher: [['#/t', 'Dashboard', 'home', 'Workspace'], ['#/t/exams', 'Exams', 'exam', 'Workspace'], ['#/t/bank', 'Question bank', 'bank', 'Workspace'], ['#/t/grading', 'Grading', 'check', 'Workspace'],
     ['#/t/classes', 'Classes', 'classes', 'People'], ['#/t/students', 'Students', 'users', 'People'], ['#/t/insights', 'Question insights', 'insight', 'Analytics'], ['#/t/analytics', 'Analytics', 'chart', 'Analytics'], ['#/announcements', 'Announcements', 'megaphone', 'Analytics']],
   student: [['#/s', 'Dashboard', 'home', ''], ['#/s/results', 'Results', 'grade', ''], ['#/s/performance', 'Performance', 'trend', ''], ['#/announcements', 'Announcements', 'megaphone', '']]
 };
-const ROLE_LABEL = { admin: 'Administrator', teacher: 'Teacher', student: 'Student' };
-const navFor = u => NAV[u.role] || [];
+const ROLE_LABEL = { admin: 'Administrator', teacher: 'Teacher', student: 'Student', support: 'Support (read-only)' };
+// Support accounts get a read-only subset of the administrator pages; which ones depends on the scope the school granted (the SERVER enforces it).
+const SUPPORT_NAV = { technical: [['#/a/system', 'System health', 'pulse', 'Support'], ['#/a/exams', 'Exams', 'exam', 'Support'], ['#/a/academics', 'Years & subjects', 'calendar', 'Support'], ['#/a/settings', 'Settings', 'settings', 'Support']],
+  read: [['#/a', 'Overview', 'home', 'Support'], ['#/a/system', 'System health', 'pulse', 'Support'], ['#/a/exams', 'Exams', 'exam', 'Support'], ['#/a/users', 'Users', 'users', 'Support'], ['#/a/academics', 'Years & subjects', 'calendar', 'Support'], ['#/a/audit', 'Audit log', 'shield', 'Support'], ['#/a/settings', 'Settings', 'settings', 'Support']] };
+const navFor = u => u.role === 'support' ? (SUPPORT_NAV[u.support_scope] || SUPPORT_NAV.technical) : NAV[u.role] || [];
+// May a support account open this administrator page? (Only screens of its scope; detail pages of exams/users only with the "read" scope.)
+const supportMay = (u, path) => navFor(u).some(([h]) => path === h.slice(1)) || (u.support_scope === 'read' && /^\/a\/(exams|users)\/\d+$/.test(path));
 const activeNav = (u, here) => navFor(u).filter(([h]) => here === h || (h.length > 4 && here.startsWith(h + '/')) || (h.length > 4 && here.startsWith(h + '?'))).sort((a, b) => b[0].length - a[0].length)[0];
 function shell(u, inner, { narrow, crumbs }) {
   const here = location.hash, cur = activeNav(u, here), set = state.settings || {};
@@ -206,7 +211,7 @@ function shell(u, inner, { narrow, crumbs }) {
       <div class="tb-actions"><button class="searchbtn" id="srch" aria-label="Search (Ctrl+K)">${icon('search', 'sm')}<span>Search…</span><kbd>Ctrl K</kbd></button>
       <button class="iconbtn" id="bell" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">${icon('bell')}<span class="dot" id="bell-dot" ${state.unread ? '' : 'hidden'}>${state.unread > 9 ? '9+' : state.unread}</span></button>
       <button class="profbtn" id="prof" aria-haspopup="true" aria-expanded="false" aria-label="Account menu"><span class="avatar">${esc(initials(u.name))}</span><span class="pn">${esc(u.name)}</span></button></div></header>
-      <main id="main" class="${narrow ? 'narrow' : ''}">${inner}</main>
+      <main id="main" class="${narrow ? 'narrow' : ''}">${u.role === 'support' ? `<div class="alert warn" role="status">${icon('key', 'sm')} <b>Support access, read-only.</b> ${esc(u.support_scope === 'read' ? 'You can view accounts, results and the audit log.' : 'Technical pages only; no student data.')} Ends ${esc(fd(u.support_until))}. Everything you open is recorded in the school's audit log.</div>` : ''}${inner}</main>
       <div class="ft">${esc(set.footer_note || 'Made by Eagle Labs and Tch. Getamesay')}</div></div></div>`;
 }
 function page(inner, { title, narrow = false, keepLoader = false, crumbs = null } = {}) {
@@ -309,7 +314,9 @@ async function route() {
   if (state.user === null) { try { state.user = await meUser(); } catch { state.user = false; } }
   for (const [re, fn, roles] of routes) {
     const m = re.exec(path); if (!m) continue;
-    if (roles) { if (!state.user) return (location.hash = '#/login'); if (state.user.must_change && path !== '/password') return (location.hash = '#/password'); if (!roles.includes(state.user.role)) return (location.hash = '#/'); }
+    if (roles) { if (!state.user) return (location.hash = '#/login'); if (state.user.must_change && path !== '/password') return (location.hash = '#/password');
+      const okRole = roles.includes(state.user.role) || (state.user.role === 'support' && roles.includes('admin') && supportMay(state.user, path));
+      if (!okRole) return (location.hash = state.user.role === 'support' ? homeFor(state.user) : '#/'); }
     try { await fn(...m.slice(1)); } catch (e) { if (e.status !== 401) errorPage(e, route); } return;
   }
   location.hash = '#/';
@@ -343,7 +350,7 @@ async function boot() {
   catch (e) { state.bootFailed = true; return EagleLoader.fail({ title: 'We could not reach Eagle Labs Exam Portal', message: e.message || 'Check your internet connection and try again.', retry: boot }); }
   await dom; route();
 }
-const homeFor = u => u.role === 'teacher' ? '#/t' : u.role === 'admin' ? '#/a' : '#/s';
+const homeFor = u => u.role === 'teacher' ? '#/t' : u.role === 'admin' ? '#/a' : u.role === 'support' ? '#/a/system' : '#/s';
 
 /* ---- welcome + auth ---- */
 const authSide = () => { const s = state.settings || {}; return `<aside class="auth-side"><div class="brand"><img src="/img/emblem.png" alt="" width="42" height="42"><span>${esc(s.product_name || 'Eagle Labs Exam Portal')}</span></div>
@@ -364,7 +371,9 @@ R(/^\/$/, async () => {
 R(/^\/login$/, async () => {
   if (state.user === null) { try { state.user = await meUser(); } catch { state.user = false; } }
   if (state.user && !state.user.must_change) return (location.hash = homeFor(state.user));
-  render(`<div class="auth">${authSide()}<div class="auth-main"><main id="main" class="auth-box"><h1>Sign in</h1><p class="sub">Welcome back. Use the account your school created for you.</p><form class="card" id="f" novalidate>
+  const setup = await get('/api/setup/status').catch(() => null);
+  render(`<div class="auth">${authSide()}<div class="auth-main"><main id="main" class="auth-box"><h1>Sign in</h1><p class="sub">Welcome back. Use the account your school created for you.</p>
+    ${setup && setup.state === 'needs_owner' ? `<div class="alert info">${icon('key', 'sm')} This portal has no accounts yet. <a href="#/setup">Complete the one-time setup</a> to create the school's owner account.</div>` : ''}<form class="card" id="f" novalidate>
     <label class="f" for="em">Email</label><input id="em" type="email" autocomplete="username" required>
     <label class="f" for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
     ${state.notice ? `<div class="alert info" role="status">${esc(state.notice)}</div>` : ''}

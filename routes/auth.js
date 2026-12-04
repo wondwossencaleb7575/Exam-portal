@@ -5,6 +5,10 @@ const { wrap, fail, HttpError } = require('../lib/http');
 const { audit } = require('../lib/audit');
 const SET = require('../lib/settings');
 const OTP = require('../lib/otp');
+const SUP = require('../lib/support');
+// What the browser needs about the signed-in account (the same fields as GET /api/auth/me): owner and support details included,
+// so the menus and the support banner are right from the first screen after signing in.
+const userOut = async u => { const x = await db.prepare('SELECT id,email,name,role,must_change,student_number,is_owner,support_until,support_scope FROM users WHERE id=?').get(u.id); return { ...x, must_change: !!x.must_change }; };
 const r = express.Router();
 // Wrong-password limits. Per ACCOUNT (default 8 per 10 minutes) is the real brute-force defence. Per network address is only a brake on one machine
 // trying many accounts, and a whole school often shares ONE public address: a class typing its first temporary passwords can easily make 30 honest
@@ -26,6 +30,7 @@ r.post('/login', wrap(async (req, res) => {
   const ok = await A.verifyPw(pw, u ? u.pw_hash : await A.DUMMY);
   if (!u || !ok) { await miss(kIp, kEm); throw new HttpError(401, 'Wrong email or password.'); }
   if (u.status !== 'active') throw new HttpError(403, 'This account is not active. Contact your teacher or administrator.');
+  if (u.role === 'support' && SUP.expired(u)) throw new HttpError(403, 'Your support access has ended. Ask the school to grant it again if you still need it.', { code: 'support_expired' });
   await db.prepare("DELETE FROM login_failures WHERE scope='account' AND key_hash=?").run(kEm);
   // Password accepted. If this account must also prove control of its mailbox, STOP HERE: e-mail a code and hand the browser only the
   // restricted challenge cookie. No session exists until POST /api/auth/otp/verify succeeds, so no protected route can be reached.
@@ -35,8 +40,9 @@ r.post('/login', wrap(async (req, res) => {
     return res.json({ ok: true, otp_required: true, otp: c.info });
   }
   await db.prepare('UPDATE users SET last_login=? WHERE id=?').run(Date.now(), u.id);
-  res.setHeader('Set-Cookie', A.sessionCookie(await A.createSession(u.id), req));
-  res.json({ ok: true, user: { id: u.id, email: u.email, name: u.name, role: u.role, must_change: !!u.must_change } });
+  res.setHeader('Set-Cookie', A.sessionCookie(await A.createSession(u.id, { until: u.role === 'support' ? u.support_until : null }), req));
+  if (u.role === 'support') await audit({ id: u.id, email: u.email }, 'support.login', 'user', u.id, {});
+  res.json({ ok: true, user: await userOut(u) });
 }));
 
 // ---- e-mail code (OTP) step. These routes take NO e-mail, user id or role from the request: the account is whatever the
@@ -69,12 +75,17 @@ r.post('/otp/verify', wrap(async (req, res) => {
     out = await OTP.withFloor(() => OTP.verify(A.cookieOf(req, 'otp_ch'), req.body?.code, req.ip, {
       purpose: OTP.SIGN_IN,
       // Runs inside the same transaction that consumes the code: the code is spent if and only if the session exists.
-      onSuccess: async user => { await db.prepare('UPDATE users SET last_login=? WHERE id=?').run(Date.now(), user.id); return await A.createSession(user.id); }
+      onSuccess: async user => {
+        await db.prepare('UPDATE users SET last_login=? WHERE id=?').run(Date.now(), user.id);
+        const x = await db.prepare('SELECT role,support_until FROM users WHERE id=?').get(user.id);
+        if (x.role === 'support') { if (SUP.expired(x)) throw new HttpError(403, 'Your support access has ended.', { code: 'support_expired' }); await audit({ id: user.id, email: user.email }, 'support.login', 'user', user.id, { via: 'email_code' }); }
+        return await A.createSession(user.id, { until: x.role === 'support' ? x.support_until : null });
+      }
     }));
   } catch (e) { throw sessionGone(req, res, e); }
   const u = out.user;
   res.setHeader('Set-Cookie', [A.sessionCookie(out.extra, req), A.clearOtpCookie(req)]);
-  res.json({ ok: true, user: { id: u.id, email: u.email, name: u.name, role: u.role, must_change: !!u.must_change } });
+  res.json({ ok: true, user: await userOut(u) });
 }));
 r.post('/otp/resend', wrap(async (req, res) => {
   try { res.json({ ok: true, otp: await OTP.withFloor(() => OTP.resend(A.cookieOf(req, 'otp_ch'), req.ip, OTP.SIGN_IN)) }); } catch (e) { throw sessionGone(req, res, e); }
