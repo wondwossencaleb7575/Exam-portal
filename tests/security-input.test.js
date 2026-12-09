@@ -76,8 +76,9 @@ test('XSS (static guard): text fields are never interpolated into front-end HTML
   }
   assert.deepEqual(bad, []);
   // and the policy that makes a missed escape far less dangerous: no inline script can run
-  const csp = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8').match(/'Content-Security-Policy': "([^"]+)"/)[1];
+  const csp = require('../lib/securityHeaders').CSP; // the one definition server.js and vercel.json send (parity: security-headers.test.js)
   assert.match(csp, /script-src 'self'(;|$)/); assert.equal(/script-src[^;]*(unsafe|data:|\*)/.test(csp), false);
+  assert.match(csp, /style-src 'self'(;|$)/, 'and no inline style can be injected either');
   assert.match(fs.readFileSync(path.join(ROOT, 'public/core.js'), 'utf8'), /trust: false/, 'KaTeX never trusts \\href, \\url or HTML commands');
 });
 

@@ -26,11 +26,11 @@ const ROW_BADGE = { create: ['published', 'Will create'], update: ['scheduled', 
 function previewTable(p) {
   const s = p.summary, chips = Object.entries({ Rows: s.total, 'Will create': s.create, 'Will update': s.update, 'Will enroll': s.enroll, Skipped: s.skip, Errors: s.fail }).filter(([, v]) => v !== undefined);
   const rows = [...p.rows.filter(r => r.action === 'fail'), ...p.rows.filter(r => r.action !== 'fail')].slice(0, 300);
-  return `<div class="gap" style="margin:8px 0">${chips.map(([k, v]) => `<span class="badge ${k === 'Errors' && v ? 'fail' : ''}">${esc(k)}: ${v}</span>`).join('')}</div>
+  return `<div class="u-m-8px-0 gap">${chips.map(([k, v]) => `<span class="badge ${k === 'Errors' && v ? 'fail' : ''}">${esc(k)}: ${v}</span>`).join('')}</div>
     ${p.ignored_columns?.length ? `<div class="alert warn">Ignored columns: ${p.ignored_columns.map(esc).join(', ')}</div>` : ''}
-    <div class="tw" style="max-height:40vh;overflow:auto"><table><tr><th>Line</th><th>Result</th><th>Student</th><th>Details</th></tr>${rows.map(r => `<tr><td>${r.line}</td><td>${badge(...ROW_BADGE[r.action])}</td>
+    <div class="u-maxh-40vh u-of-auto tw"><table><tr><th>Line</th><th>Result</th><th>Student</th><th>Details</th></tr>${rows.map(r => `<tr><td>${r.line}</td><td>${badge(...ROW_BADGE[r.action])}</td>
       <td>${esc(r.full_name || '')}<div class="mu">${esc([r.email, r.student_number, r.class_name].filter(Boolean).join(' · '))}</div></td>
-      <td>${(r.errors || []).map(x => `<div style="color:var(--bad)"><b>${esc(x.column || 'row')}</b>: ${esc(x.message)}</div>`).join('')}${(r.notes || []).map(n => `<div class="mu">${esc(n)}</div>`).join('')}${(r.changes || []).map(c => `<div class="mu">${esc(c.field)}: “${esc(c.from)}” → “${esc(c.to)}”${c.applied ? '' : ' (will not be applied)'}</div>`).join('')}</td></tr>`).join('')}</table></div>
+      <td>${(r.errors || []).map(x => `<div class="u-c-bad"><b>${esc(x.column || 'row')}</b>: ${esc(x.message)}</div>`).join('')}${(r.notes || []).map(n => `<div class="mu">${esc(n)}</div>`).join('')}${(r.changes || []).map(c => `<div class="mu">${esc(c.field)}: “${esc(c.from)}” → “${esc(c.to)}”${c.applied ? '' : ' (will not be applied)'}</div>`).join('')}</td></tr>`).join('')}</table></div>
     ${p.rows.length > 300 ? `<p class="mu">Showing the first 300 of ${p.rows.length} rows (errors first).</p>` : ''}`;
 }
 function importDialog({ title, previewUrl, commitUrl, templates, help, allowUpdate = false, onDone }) {
@@ -38,7 +38,7 @@ function importDialog({ title, previewUrl, commitUrl, templates, help, allowUpda
     <div class="gap">${templates.map(t => `<button type="button" class="sec sm" data-dl="${esc(t.url)}">${esc(t.label)}</button>`).join('')}</div>
     <label class="f" for="imf">CSV file</label><input type="file" id="imf" accept=".csv,text/csv,text/plain">
     ${allowUpdate ? '<label class="chk"><input type="checkbox" id="imu"> Update existing students (names and status) when the file differs. Student numbers and emails are never overwritten.</label>' : ''}
-    <div id="imo" aria-live="polite"></div><div class="row l" style="margin-top:12px"><button id="imgo" disabled>Import</button><button type="button" class="sec" id="imx">Close</button></div>`, { wide: true });
+    <div id="imo" aria-live="polite"></div><div class="u-mt-12px row l"><button id="imgo" disabled>Import</button><button type="button" class="sec" id="imx">Close</button></div>`, { wide: true });
   d.setAttribute('aria-label', title);
   let csv = null, digest = null, committed = false, busy = false; const out = $('#imo', d), go = $('#imgo', d);
   const body = () => ({ csv, digest, update_existing: allowUpdate && $('#imu', d).checked });
@@ -92,7 +92,7 @@ async function studentsView() {
       t.innerHTML = r.items.length ? `<div class="tw"><table><tr><th><input type="checkbox" id="sall" aria-label="Select all students on this page" ${r.items.every(s => sel.has(s.id)) ? 'checked' : ''}></th><th>Student</th><th>Email</th><th>Classes</th><th>Status</th>${admin ? '<th>Last sign-in</th>' : ''}<th></th></tr>
         ${r.items.map(s => `<tr><td><input type="checkbox" data-sel="${s.id}" aria-label="Select ${esc(s.name)}" ${sel.has(s.id) ? 'checked' : ''}></td><td>${esc(s.name)}<div class="mu">${esc(s.student_number || 'no student number')}</div></td><td>${esc(s.email)}</td>
         <td>${s.classes.map(c => `<div>${esc(c.name)}<span class="mu">${c.grade ? ' · Gr ' + esc(c.grade) : ''}${c.academic_year ? ' · ' + esc(c.academic_year) : ''}</span></div>`).join('') || '<span class="mu">none</span>'}</td><td>${statusBadge(s.status)}</td>${admin ? `<td class="n">${s.last_login ? fd(s.last_login) : 'never'}</td>` : ''}<td class="n"><button class="sec sm" data-det="${s.id}">Details</button></td></tr>`).join('')}</table></div>${pager(r.total, r.page, r.size)}`
-        : `<div class="mu" style="padding:12px">No students match these filters.${admin ? ' Use “Import Students (CSV)” to add some.' : ' Students appear here once they are in one of your classes.'}</div>`;
+        : `<div class="u-p-12px mu">No students match these filters.${admin ? ' Use “Import Students (CSV)” to add some.' : ' Students appear here once they are in one of your classes.'}</div>`;
       sync();
     } catch (e) { const t = $('#tbl'); if (t) t.innerHTML = `<div class="alert err" role="alert">${esc(e.message)} <button class="sec sm" id="retry">Try again</button></div>`; }
   };
@@ -111,10 +111,10 @@ async function studentsView() {
       if (b.dataset.det) { try { const d = await get('/api/students/' + b.dataset.det), s = d.student;
         const dlg = modal(`<h2>${esc(s.name)}</h2><p>${esc(s.email)} · ${esc(s.student_number || 'no student number')} · ${statusBadge(s.status)}${admin ? ` · last sign-in ${s.last_login ? fd(s.last_login) : 'never'}` : ''}</p>
           <h3>Classes</h3>${s.classes.map(c => `<div>${esc(classLabel(c))}</div>`).join('') || '<p class="mu">Not in any class.</p>'}
-          <h3 style="margin-top:12px">Exam participation</h3>${d.exams.length ? `<div class="tw"><table><tr><th>Exam</th><th>Access</th><th>Attempts</th><th>Latest</th>${admin ? '' : '<th>Marks</th>'}</tr>${d.exams.map(x => `<tr><td>${esc(x.title)}</td><td>${esc(x.source)}</td><td>${x.attempts}</td><td>${x.latest_status ? badge(x.latest_status) : '–'}</td>${admin ? '' : `<td>${x.score == null ? '–' : num(x.score) + ' / ' + num(x.total)}</td>`}</tr>`).join('')}</table></div>` : '<p class="mu">No exam enrollment or attempts yet.</p>'}
-          ${admin ? `<h3 style="margin-top:12px">Edit student</h3><form id="edf" novalidate><div class="two"><div><label class="f" for="ed_n">Full name</label><input id="ed_n" maxlength="80" value="${esc(s.name)}"></div><div><label class="f" for="ed_e">Email</label><input id="ed_e" type="email" maxlength="254" value="${esc(s.email)}"></div><div><label class="f" for="ed_s">Student number</label><input id="ed_s" maxlength="30" value="${esc(s.student_number || '')}"></div></div>
-            <div class="alert err" id="ed_err" role="alert" hidden></div><div class="gap" style="margin-top:8px"><button type="submit" id="ed_save">Save changes</button><button type="button" class="sec" id="ed_st">${s.status === 'active' ? 'Suspend account' : 'Reactivate account'}</button></div></form>` : ''}
-          <form method="dialog" style="margin-top:14px"><button>Close</button></form>`, { wide: true }); dlg.setAttribute('aria-label', 'Student details');
+          <h3 class="u-mt-12px">Exam participation</h3>${d.exams.length ? `<div class="tw"><table><tr><th>Exam</th><th>Access</th><th>Attempts</th><th>Latest</th>${admin ? '' : '<th>Marks</th>'}</tr>${d.exams.map(x => `<tr><td>${esc(x.title)}</td><td>${esc(x.source)}</td><td>${x.attempts}</td><td>${x.latest_status ? badge(x.latest_status) : '–'}</td>${admin ? '' : `<td>${x.score == null ? '–' : num(x.score) + ' / ' + num(x.total)}</td>`}</tr>`).join('')}</table></div>` : '<p class="mu">No exam enrollment or attempts yet.</p>'}
+          ${admin ? `<h3 class="u-mt-12px">Edit student</h3><form id="edf" novalidate><div class="two"><div><label class="f" for="ed_n">Full name</label><input id="ed_n" maxlength="80" value="${esc(s.name)}"></div><div><label class="f" for="ed_e">Email</label><input id="ed_e" type="email" maxlength="254" value="${esc(s.email)}"></div><div><label class="f" for="ed_s">Student number</label><input id="ed_s" maxlength="30" value="${esc(s.student_number || '')}"></div></div>
+            <div class="alert err" id="ed_err" role="alert" hidden></div><div class="u-mt-8px gap"><button type="submit" id="ed_save">Save changes</button><button type="button" class="sec" id="ed_st">${s.status === 'active' ? 'Suspend account' : 'Reactivate account'}</button></div></form>` : ''}
+          <form method="dialog" class="u-mt-14px"><button>Close</button></form>`, { wide: true }); dlg.setAttribute('aria-label', 'Student details');
         if (admin) {
           $('#edf', dlg).onsubmit = async ev => { ev.preventDefault(); const sv = $('#ed_save', dlg), er = $('#ed_err', dlg); er.hidden = true; sv.disabled = true;
             try { await patch('/api/admin/users/' + s.id, { name: $('#ed_n', dlg).value, email: $('#ed_e', dlg).value, student_number: $('#ed_s', dlg).value }); toast('Student updated'); dlg.close(); load(); } catch (x) { er.textContent = x.message; er.hidden = false; sv.disabled = false; } };
@@ -139,7 +139,7 @@ function enrollmentPanel(examId, exam) {
   host.innerHTML = `<div class="card"><div class="row"><h2>Students &amp; Exam Enrollment</h2><div class="gap"><button id="addst" ${off}>+ Add Existing Students</button><button class="sec" id="addcl" ${off}>Add a class…</button><button class="sec" id="impr" ${off}>Import roster CSV…</button><button class="sec" data-dl="/api/exams/${examId}/roster.csv">Export roster CSV</button></div></div>
     ${archived ? '<div class="alert info">This exam is archived, so enrollment cannot change. Duplicate the exam to run it again.</div>' : '<p class="mu">Enroll students one by one or in bulk without creating a new class. Enrolling never starts a timer or creates an attempt, and the exam’s own opening time, closing time and attempt limits still apply.</p>'}
     <div id="en-sum" class="grid"><span class="spin"></span></div>
-    <div class="two" style="margin-top:10px"><div><label class="f" for="en-q">Search the roster</label><input id="en-q" placeholder="Name, email or student number"></div><div><label class="f" for="en-f">Show</label><select id="en-f">${ENROLL_FILTERS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div></div>
+    <div class="u-mt-10px two"><div><label class="f" for="en-q">Search the roster</label><input id="en-q" placeholder="Name, email or student number"></div><div><label class="f" for="en-f">Show</label><select id="en-f">${ENROLL_FILTERS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div></div>
     <div id="en-list" aria-live="polite"></div><p class="mu"><button class="sec sm" data-dl="/api/exams/${examId}/enrollment/template.csv">Download enrollment CSV template</button></p></div>`;
   const load = async () => {
     try {
@@ -147,7 +147,7 @@ function enrollmentPanel(examId, exam) {
       $('#en-sum').innerHTML = [[s.eligible, 'Enrolled', `${s.enrolled_direct} directly · ${s.via_class} via class`], [s.not_enrolled, 'Not enrolled', 'your students without access'], [s.not_started, 'Not started'], [s.attempting, 'Attempting now'], [s.submitted, 'Submitted'], [s.awaiting_grading, 'Awaiting grading']].map(([n, l, sub]) => `<div class="card"><div class="stat">${n}</div>${l}${sub ? `<div class="mu">${sub}</div>` : ''}</div>`).join('');
       $('#en-list').innerHTML = r.items.length ? `<div class="tw"><table><tr><th>Student</th><th>Email</th><th>Access</th><th>Added</th><th>Progress</th><th></th></tr>${r.items.map(s => `<tr><td>${esc(s.name)}<div class="mu">${esc(s.student_number || '')}</div></td><td>${esc(s.email)}</td><td>${badge(s.direct ? 'scheduled' : 'closed', s.source)}${s.account_status !== 'active' ? ' ' + badge('fail', 'suspended') : ''}</td><td class="n">${s.enrolled_at ? fd(s.enrolled_at) : '–'}${s.enrolled_by ? `<div class="mu">by ${esc(s.enrolled_by)}</div>` : ''}</td>
         <td>${s.in_progress ? badge('in_progress') : s.submitted ? badge('submitted', `submitted${s.submitted > 1 ? ' ×' + s.submitted : ''}`) : s.attempts ? badge('pending', 'attempted') : '<span class="mu">Not started</span>'}</td><td class="n">${s.can_remove && !archived ? `<button class="sec sm" data-rm="${s.id}" data-name="${esc(s.name)}">Remove</button>` : s.direct && s.attempts ? '<span class="mu">Has attempts</span>' : ''}</td></tr>`).join('')}</table></div>${pager(r.total, r.page, r.size)}`
-        : `<div class="mu" style="padding:14px 4px">${f.q || f.filter ? 'No students match.' : 'No students enrolled yet. Use <b>+ Add Existing Students</b>, add a whole class, or import a roster CSV.'}</div>`;
+        : `<div class="u-p-14px-4px mu">${f.q || f.filter ? 'No students match.' : 'No students enrolled yet. Use <b>+ Add Existing Students</b>, add a whole class, or import a roster CSV.'}</div>`;
     } catch (e) { $('#en-list').innerHTML = `<div class="alert err" role="alert">${esc(e.message)} <button class="sec sm" id="en-retry">Try again</button></div>`; }
   };
   const re = debounce(() => { f.q = $('#en-q').value; f.filter = $('#en-f').value; f.page = 1; load(); }, 250); $('#en-q').oninput = re; $('#en-f').onchange = re;
@@ -176,8 +176,8 @@ function pickerDialog(examId, examTitle, onChange) {
     <div class="two"><div><label class="f" for="pq">Search name, email or student number</label><input id="pq" autocomplete="off"></div><div><label class="f" for="pc">Class</label><select id="pc"><option value="">All my classes</option></select></div>
     <div><label class="f" for="pg_">Grade</label><select id="pg_"><option value="">All</option></select></div><div><label class="f" for="py">Academic year</label><select id="py"><option value="">All</option></select></div></div>
     <label class="chk"><input type="checkbox" id="ph"> Hide students who already have access</label>
-    <div id="pb" aria-live="polite"></div><div id="pl" style="max-height:44vh;overflow:auto" aria-live="polite"></div><div id="pr"></div>
-    <div class="row" style="margin-top:12px"><div class="gap"><button id="padd" disabled>Add Selected Students</button><button class="sec" id="pcl">Close</button></div></div>`, { wide: true });
+    <div id="pb" aria-live="polite"></div><div id="pl" class="u-maxh-44vh u-of-auto" aria-live="polite"></div><div id="pr"></div>
+    <div class="u-mt-12px row"><div class="gap"><button id="padd" disabled>Add Selected Students</button><button class="sec" id="pcl">Close</button></div></div>`, { wide: true });
   d.setAttribute('aria-label', 'Add existing students');
   const p = { q: '', class_id: '', grade: '', academic_year: '', hide: false, page: 1 }, sel = new Set(); let allMatching = false, total = 0, items = [], facetsDone = false, busy = false;
   const filters = () => ({ q: p.q, class_id: p.class_id, grade: p.grade, academic_year: p.academic_year });
@@ -195,7 +195,7 @@ function pickerDialog(examId, examTitle, onChange) {
       $('#pl', d).innerHTML = items.length ? `<div class="tw"><table><tr><th><input type="checkbox" id="pall_" aria-label="Select all selectable students on this page"></th><th>Student</th><th>Email</th><th>Class</th><th>Status</th><th></th></tr>${items.map(s => `<tr><td><input type="checkbox" data-s="${s.id}" aria-label="Select ${esc(s.name)}" ${selectable(s) ? '' : 'disabled'} ${sel.has(s.id) || (allMatching && selectable(s)) ? 'checked' : ''}></td>
         <td>${esc(s.name)}<div class="mu">${esc(s.student_number || '')}</div></td><td>${esc(s.email)}</td><td>${s.classes.map(c => esc(c.name)).join(', ') || '<span class="mu">–</span>'}</td>
         <td>${badge(ENR_BADGE[s.enroll.key], s.enroll.label)}${s.enroll.reason ? `<div class="mu">${esc(s.enroll.reason)}</div>` : ''}</td><td class="n">${selectable(s) ? `<button class="sec sm" data-add="${s.id}" aria-label="Add ${esc(s.name)}">Add</button>` : ''}</td></tr>`).join('')}</table></div>${pager(r.total, r.page, r.size)}`
-        : '<div class="mu" style="padding:14px 4px">No students match. Try a different search, or check that the student is in one of your classes.</div>';
+        : '<div class="u-p-14px-4px mu">No students match. Try a different search, or check that the student is in one of your classes.</div>';
       const pa = $('#pall_', d); if (pa) { const can = items.filter(selectable); pa.checked = !!can.length && can.every(s => sel.has(s.id) || allMatching); pa.disabled = !can.length; }
     } catch (e) { $('#pl', d).innerHTML = `<div class="alert err" role="alert">${esc(e.message)} <button class="sec sm" id="pretry">Try again</button></div>`; items = []; }
     banner(); refresh();
@@ -226,7 +226,7 @@ async function classEnrollDialog(examId, onChange) {
   const mine = cl.items.filter(c => !c.archived && c.students > 0);
   const d = modal(`<h2>Add a whole class</h2><p class="mu">Enrolls every active student of the class directly. Students who already have access are skipped. (To make a draft exam available to a class as a group, tick the class in the exam editor instead.)</p>
     ${mine.length ? `<label class="f" for="cc">Class</label><select id="cc">${mine.map(c => `<option value="${c.id}">${esc(classLabel(c))} (${c.students} students)</option>`).join('')}</select>` : '<div class="alert info">You have no classes with students yet.</div>'}
-    <div id="cr"></div><div class="row l" style="margin-top:12px">${mine.length ? '<button id="cgo">Add all students</button>' : ''}<button class="sec" id="ccl">Close</button></div>`);
+    <div id="cr"></div><div class="u-mt-12px row l">${mine.length ? '<button id="cgo">Add all students</button>' : ''}<button class="sec" id="ccl">Close</button></div>`);
   d.setAttribute('aria-label', 'Add a whole class'); $('#ccl', d).onclick = () => d.close();
   const go = $('#cgo', d); if (go) go.onclick = async () => { go.disabled = true; try { const r = await post(`/api/exams/${examId}/enrollment`, { class_id: +$('#cc', d).value }); $('#cr', d).innerHTML = resultBox(r); onChange?.(); announce(`${r.summary.added} students added`); } catch (e) { $('#cr', d).innerHTML = `<div class="alert err" role="alert">${esc(e.message)}</div>`; } go.disabled = false; };
 }

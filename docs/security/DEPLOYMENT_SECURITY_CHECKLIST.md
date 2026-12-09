@@ -39,7 +39,9 @@ The old code keeps working against the migrated database, so migrating first is 
 | ☐ | Choose a time with **no exam running**. Students already signed in stay signed in (their sessions count as active). |
 | ☐ | `GET /api/health` → `{"ok":true}` (no version shown publicly) |
 | ☐ | Sign in as an administrator → **System** shows the expected version and latest migration `20261209000000` |
-| ☐ | Response headers on `/`: `Content-Security-Policy` with `script-src 'self'`, `Strict-Transport-Security`, `X-Frame-Options: DENY` |
+| ☐ | Response headers on `/` **and** on `/style.css` (served by Vercel's CDN from `vercel.json`): `Content-Security-Policy` starting `default-src 'none'` with `style-src 'self'` (no `unsafe-inline`), `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Opener-Policy: same-origin`, `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`, `X-Frame-Options: DENY` |
+| ☐ | In the browser console (F12) on the sign-in page and each dashboard: **no** red “Content Security Policy” or “Cross-Origin-Embedder-Policy” messages; `crossOriginIsolated` typed in the console answers `true` |
+| ☐ | **Do not** submit the domain to hstspreload.org as part of this deploy (see `HEADERS_HARDENING_REPORT.md` §HSTS) |
 | ☐ | The session cookie has `Secure; HttpOnly; SameSite=Strict` (browser dev tools → Application → Cookies) |
 | ☐ | Owner: complete or claim setup, then **remove `SETUP_TOKEN`** and redeploy |
 | ☐ | A teacher opening a shared class sees **no Remove button** next to a co-teacher |

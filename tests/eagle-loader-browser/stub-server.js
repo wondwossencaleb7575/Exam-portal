@@ -16,7 +16,7 @@ const cookieOf = req => (/(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie || '') 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 app.use((req, res, next) => {
-  res.set({ 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", 'X-Content-Type-Options': 'nosniff' });
+  res.set(require(path.join(APP, 'lib/securityHeaders')).HEADERS); // the real policy (CSP, COEP, ...), not a copy that can drift
   next();
 });
 // control + slow assets

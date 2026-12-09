@@ -20,18 +20,18 @@ async function qiReadFile(f) {
 
 function qiRows(p) {
   const order = { fail: 0, duplicate: 1, import: 2 }, rows = [...p.rows].sort((a, b) => order[a.action] - order[b.action] || a.line - b.line).slice(0, 300);
-  const bd = { import: 'var(--ok)', fail: 'var(--bad)', duplicate: 'var(--g400)' };
-  return `<div class="qi-list">${rows.map(r => `<div class="card" style="margin:8px 0;padding:10px 12px;border-left:4px solid ${bd[r.action]}">
-    <div class="gap" style="align-items:center">${badge(...QI_BADGE[r.action])}<b>CSV line ${r.line}</b><span class="mu">${esc(TYPE_NAMES[r.type] || r.type || 'unknown type')} · ${esc(r.subject || 'no subject')}${r.topic ? ' · ' + esc(r.topic) : ''} · ${esc(r.difficulty || '')} · ${esc(r.marks ?? '')} mark${r.marks === 1 ? '' : 's'}</span></div>
-    <div style="margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere">${esc(r.stem) || '<span class="mu">(no question text)</span>'}</div>
-    ${r.options?.length ? `<div class="mu" style="overflow-wrap:anywhere">${r.options.map(o => `<b>${esc(o.id.toUpperCase())}.</b> ${esc(o.text)}`).join(' &nbsp; ')}</div>` : ''}
+  const bd = { import: 'u-bl-ok', fail: 'u-bl-bad', duplicate: 'u-bl-g400' };
+  return `<div class="qi-list">${rows.map(r => `<div class="u-m-8px-0 u-p-10px-12px card ${bd[r.action] || ''}">
+    <div class="u-ai-center gap">${badge(...QI_BADGE[r.action])}<b>CSV line ${r.line}</b><span class="mu">${esc(TYPE_NAMES[r.type] || r.type || 'unknown type')} · ${esc(r.subject || 'no subject')}${r.topic ? ' · ' + esc(r.topic) : ''} · ${esc(r.difficulty || '')} · ${esc(r.marks ?? '')} mark${r.marks === 1 ? '' : 's'}</span></div>
+    <div class="u-m-6px-0 u-ws-pre-wrap u-ow-anywhere">${esc(r.stem) || '<span class="mu">(no question text)</span>'}</div>
+    ${r.options?.length ? `<div class="u-ow-anywhere mu">${r.options.map(o => `<b>${esc(o.id.toUpperCase())}.</b> ${esc(o.text)}`).join(' &nbsp; ')}</div>` : ''}
     ${r.answer ? `<div class="mu">Correct answer: <b>${esc(r.answer)}</b></div>` : ''}
-    ${(r.errors || []).map(x => `<div style="color:var(--bad)"><b>${esc(x.column || 'row')}</b>: ${esc(x.message)}</div>`).join('')}${(r.notes || []).map(n => `<div class="mu">${esc(n)}</div>`).join('')}</div>`).join('')}</div>
+    ${(r.errors || []).map(x => `<div class="u-c-bad"><b>${esc(x.column || 'row')}</b>: ${esc(x.message)}</div>`).join('')}${(r.notes || []).map(n => `<div class="mu">${esc(n)}</div>`).join('')}</div>`).join('')}</div>
     ${p.rows.length > 300 ? `<p class="mu">Showing the first 300 of ${p.rows.length} rows (errors first). Download the report to see all problems.</p>` : ''}`;
 }
 function qiSummary(p) {
   const s = p.summary, chips = [['Questions found', s.total], ['Valid', s.valid], ['Errors', s.invalid], ['Duplicates', s.duplicate]];
-  return `<div class="gap" style="margin:8px 0">${chips.map(([k, v]) => `<span class="badge ${k === 'Errors' && v ? 'fail' : k === 'Valid' && v ? 'active' : ''}">${k}: ${v}</span>`).join('')}</div>
+  return `<div class="u-m-8px-0 gap">${chips.map(([k, v]) => `<span class="badge ${k === 'Errors' && v ? 'fail' : k === 'Valid' && v ? 'active' : ''}">${k}: ${v}</span>`).join('')}</div>
     ${s.empty_ignored ? `<div class="mu">${s.empty_ignored} completely empty row${s.empty_ignored > 1 ? 's were' : ' was'} ignored.</div>` : ''}
     ${p.ignored_columns?.length ? `<div class="alert warn">Ignored columns (not recognised): ${p.ignored_columns.map(esc).join(', ')}</div>` : ''}
     ${s.invalid || s.duplicate ? `<div class="alert warn">${s.valid ? `The <b>${s.valid}</b> valid question${s.valid > 1 ? 's' : ''} can still be imported now. ` : ''}${s.invalid ? `Rows with errors (${s.invalid}) are <b>not</b> imported; fix them in your file and upload it again if you need them. ` : ''}${s.duplicate ? `Duplicates (${s.duplicate}) are skipped. ` : ''}Nothing has been saved yet.</div>` : ''}`;
@@ -52,8 +52,8 @@ function qiHeader(text) {
 function qiMapUi(head) {
   const used = new Set(); const auto = head.cells.map(h => { const k = qiKey(h), m = QI_COLS.includes(k) ? k : QI_ALIAS[k]; if (m && !used.has(m)) { used.add(m); return m; } return ''; });
   return { auto, html: `<div class="card flat"><div class="card-h"><h3>Match your columns</h3><span class="xs">${head.cells.length} columns found</span></div><p class="mu">Each column of your file is matched to a portal field. Check the matches, change any that are wrong, or choose <i>Ignore</i>. <b>type</b> and <b>question</b> are required.</p>
-    <div class="tw"><table><thead><tr><th>Your column</th><th>Portal field</th></tr></thead><tbody>${head.cells.map((h, i) => `<tr><td><code>${esc(h || '(empty)')}</code></td><td><select data-map="${i}" aria-label="Field for column ${esc(h)}" style="max-width:260px"><option value="">Ignore</option>${QI_COLS.map(c => `<option value="${c}" ${auto[i] === c ? 'selected' : ''}>${c}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
-    <div class="alert err" id="qimerr" role="alert" hidden></div><div class="gap" style="margin-top:10px"><button type="button" id="qimgo">Check these questions</button></div></div>` };
+    <div class="tw"><table><thead><tr><th>Your column</th><th>Portal field</th></tr></thead><tbody>${head.cells.map((h, i) => `<tr><td><code>${esc(h || '(empty)')}</code></td><td><select data-map="${i}" aria-label="Field for column ${esc(h)}" class="u-maxw-260px"><option value="">Ignore</option>${QI_COLS.map(c => `<option value="${c}" ${auto[i] === c ? 'selected' : ''}>${c}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
+    <div class="alert err" id="qimerr" role="alert" hidden></div><div class="u-mt-10px gap"><button type="button" id="qimgo">Check these questions</button></div></div>` };
 }
 function openQuestionImport({ onDone } = {}) {
   const d = modal(`<h2>Import Questions (CSV)</h2>
@@ -63,7 +63,7 @@ function openQuestionImport({ onDone } = {}) {
     <div class="gap"><button type="button" class="sec sm" data-dl="/api/questions/import/template.csv">Download CSV template</button></div>
     <label class="f" for="qif">CSV file</label><input type="file" id="qif" accept=".csv,text/csv,text/plain,application/vnd.ms-excel">
     <div id="qio" aria-live="polite"></div>
-    <div class="row l" style="margin-top:12px;position:sticky;bottom:0;background:inherit;padding:10px 0;border-top:1px solid var(--g100)"><button id="qigo" disabled>Import</button><button type="button" class="sec" id="qix">Close</button></div>`, { wide: true });
+    <div class="u-mt-12px u-pos-sticky u-bottom-0 u-bg-inherit u-p-10px-0 u-bt-1px-solid-g100 row l"><button id="qigo" disabled>Import</button><button type="button" class="sec" id="qix">Close</button></div>`, { wide: true });
   d.setAttribute('aria-label', 'Import Questions (CSV)');
   const out = $('#qio', d), go = $('#qigo', d), fileIn = $('#qif', d), fail = m => `<div class="alert err" role="alert">${esc(m)}</div>`;
   let csv = null, digest = null, committed = false, busy = false, valid = 0, seq = 0;
