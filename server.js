@@ -1,7 +1,7 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
-const { db, check: dbCheck, close: dbClose } = require('./lib/db');
+const { db, tx, check: dbCheck, close: dbClose } = require('./lib/db');
 const A = require('./lib/auth');
 const { HttpError } = require('./lib/http');
 const { sweepExpired } = require('./lib/grading');
@@ -37,8 +37,8 @@ app.use(express.json({ limit: '1mb' }));
 // ---- CSRF: state-changing API calls must carry our custom header and come from our own origin ----
 app.use('/api', (req, res, next) => {
   if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
-    const o = req.headers.origin;
-    if (req.headers['x-requested-with'] !== 'eagle' || (o && new URL(o).host !== req.headers.host)) return next(new HttpError(403, 'Request blocked.'));
+    const o = req.headers.origin, host = o ? (() => { try { return new URL(o).host; } catch { return null; } })() : undefined; // "null" or garbage: not our origin (SEC-05)
+    if (req.headers['x-requested-with'] !== 'eagle' || (o && host !== req.headers.host)) return next(new HttpError(403, 'Request blocked.'));
   }
   res.set('Cache-Control', 'no-store'); next();
 });
@@ -48,8 +48,11 @@ setInterval(() => { const n = Date.now(); for (const [k, v] of buckets) if (n - 
 app.use('/api', (req, res, next) => {
   // Code-entry requests are bucketed per pending sign-in (otp_ch) instead of per IP, so a class signing in at once behind one school IP is not throttled.
   // That is safe because lib/otp.js has its own database-backed limits per account and per IP, and routes/auth.js adds a per-IP brake.
-  const sid = A.cookieOf(req, 'sid'), och = !sid && req.path.startsWith('/auth/otp/') ? A.cookieOf(req, 'otp_ch') : null;
-  const key = sid ? 's:' + sid.slice(0, 16) : och ? 'o:' + och.slice(0, 16) : 'i:' + req.ip, max = sid ? 900 : 120;
+  // A per-session bucket is given only to a cookie this process has seen belong to a real, active session (A.isKnownSession). Anything
+  // else, including a made-up cookie, counts against the IP's bucket, so a client cannot dodge the per-IP limit by inventing cookies (SEC-02).
+  // The first request of a fresh session therefore counts once against its IP; every later one uses the session's own bucket.
+  const raw = A.cookieOf(req, 'sid'), sid = A.isKnownSession(raw) ? raw : null, och = !sid && req.path.startsWith('/auth/otp/') ? A.cookieOf(req, 'otp_ch') : null;
+  const key = sid ? 's:' + A.sha(sid).slice(0, 24) : och ? 'o:' + och.slice(0, 16) : 'i:' + req.ip, max = sid ? 900 : 120;
   const b = buckets.get(key); const now = Date.now();
   if (!b || now - b.at > 60000) { buckets.set(key, { n: 1, at: now }); return next(); }
   if (++b.n > max) return next(new HttpError(429, 'Too many requests. Slow down and try again shortly.'));
@@ -58,17 +61,21 @@ app.use('/api', (req, res, next) => {
 
 // ---- start-up: verify the database schema, then create the first administrator if there are no accounts. Requests wait for this. ----
 // The newest migration this code needs. Starting new code on an older database would fail in confusing ways, so say exactly what to do.
-const REQUIRED_MIGRATION = '20261201000000';
+const REQUIRED_MIGRATION = '20261209000000';
 async function bootstrap() {
   const info = await dbCheck(); // throws a clear message if the migrations have not been applied
-  if (!await db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
-    const email = (process.env.ADMIN_EMAIL || 'admin@eagle.local').toLowerCase(), env = process.env.ADMIN_PASSWORD;
-    const pw = env || A.tempPassword();
-    await db.prepare("INSERT INTO users(email,name,role,pw_hash,must_change,created) VALUES(?,?,'admin',?,?,?)").run(email, 'Administrator', await A.hashPw(pw), env ? 0 : 1, Date.now());
-    await audit(null, 'system.bootstrap', 'user', null, { email });
-    console.log(env ? `Created administrator ${email}` : `\n  FIRST RUN: administrator ${email}\n  Temporary password: ${pw}\n  (You must change it at first sign-in. This is shown only once.)\n`);
-  }
-  if (!await db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(REQUIRED_MIGRATION)) throw new Error(`The database is missing migration ${REQUIRED_MIGRATION} (platform v4). Apply it first: npm run migrate (see docs/UPGRADE_V4.md).`);
+  if (!await db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(REQUIRED_MIGRATION)) throw new Error(`The database is missing migration ${REQUIRED_MIGRATION} (security hardening). Apply it first: npm run migrate (see docs/security/DEPLOYMENT_SECURITY_CHECKLIST.md).`);
+  // The first administrator is NEVER created from hosting settings in production, and no password is ever printed: the school creates
+  // its own owner account on the one-time setup page (lib/setup.js), protected by its own SETUP_TOKEN.
+  // Local development and the automated tests only: ADMIN_EMAIL + ADMIN_PASSWORD create an owner on an empty database.
+  if (process.env.NODE_ENV !== 'production' && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD && !await db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
+    const email = process.env.ADMIN_EMAIL.toLowerCase();
+    await tx(async () => {
+      const id = (await db.prepare("INSERT INTO users(email,name,role,pw_hash,must_change,is_owner,created) VALUES(?,?,'admin',?,0,1,?) ON CONFLICT DO NOTHING RETURNING id").run(email, 'Administrator', await A.hashPw(process.env.ADMIN_PASSWORD), Date.now())).lastInsertRowid;
+      if (id) { await db.prepare('UPDATE school_settings SET setup_completed_at=?, setup_completed_by=? WHERE id=1 AND setup_completed_at IS NULL').run(Date.now(), id); await audit(null, 'system.bootstrap', 'user', id, { email, mode: 'development' }); }
+    });
+    log('info', 'development: created the owner account from ADMIN_EMAIL', { email });
+  } else if (!await db.prepare("SELECT 1 FROM users WHERE status<>'deleted' LIMIT 1").get()) log('info', 'no accounts yet: open the portal and complete the one-time setup (#/setup)');
   return info;
 }
 // The start-up check is RETRIED. A single failure (the database slow or briefly unreachable while a serverless instance starts) used to be
@@ -82,9 +89,10 @@ function whenReady() {
   if (bootFailedAt && Date.now() - bootFailedAt >= BOOT_RETRY_MS) { bootFailedAt = 0; ready = bootstrap(); watchBoot(ready); }
   return ready;
 }
-// Health check for load balancers and uptime monitors: proves the process is up AND the database answers. No secrets, no data.
+// Health check for load balancers and uptime monitors: proves the process is up AND the database answers. It says nothing else: the
+// version and schema level are shown to administrators only (GET /api/admin/health), so they cannot be used to fingerprint the site (SEC-10).
 app.get('/api/health', async (req, res) => {
-  try { await db.prepare('SELECT 1').get(); res.json({ ok: true, version: VERSION, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n }); }
+  try { await db.prepare('SELECT 1').get(); res.json({ ok: true }); }
   catch (e) { log('error', 'health check failed', { err: e.message }); res.status(503).json({ ok: false }); }
 });
 // Everything below needs the database to be ready (an outage or a missing migration answers 503, not a hung request or a stack trace).
@@ -102,10 +110,12 @@ app.use('/api', (req, res, next) => {
 // Old wrong-password counters (kept 1 day) and read notifications older than 180 days are removed. Unread ones and all exam data are kept.
 async function housekeeping(now = Date.now()) {
   await db.prepare('DELETE FROM login_failures WHERE ts<?').run(now - 864e5);
+  await require('./lib/support').expireDue(now); // support access ends on time even if nobody signs in
   await db.prepare('DELETE FROM notifications WHERE read_at IS NOT NULL AND created<?').run(now - 180 * 864e5);
 }
 app.get('/api/settings', async (req, res, next) => { try { res.json(await require('./lib/settings').get()); } catch (e) { next(e); } });
 // (public settings: branding, time zone, terms; nothing secret)
+app.use('/api/setup', require('./routes/setup'));
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/classes', require('./routes/classes'));

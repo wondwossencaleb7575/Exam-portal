@@ -36,15 +36,16 @@ function ago(ms) {
 }
 const initials = n => String(n || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 
-async function api(url, { method, body } = {}) {
+async function api(url, { method, body, background = false } = {}) {
   let r;
-  try { r = await fetch(url, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'eagle' }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin', cache: 'no-store' }); } // no-store: the server already forbids caching API responses; this also stops a retry queuing behind an earlier request for the same URL that is still hung
+  try { r = await fetch(url, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'eagle', ...(background ? { 'X-Eagle-Background': '1' } : {}) }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin', cache: 'no-store' }); } // no-store: the server already forbids caching API responses; this also stops a retry queuing behind an earlier request for the same URL that is still hung
   catch { throw Object.assign(new Error('Cannot reach the server. Check your internet connection.'), { network: true }); }
   const ct = r.headers.get('content-type') || '', j = ct.includes('json') ? await r.json().catch(() => ({})) : {};
   if (!r.ok) {
     if (r.status === 401 && !url.includes('/auth/login') && !url.includes('/auth/otp/')) {
       // Expired or ended sign-in. In the middle of an exam say so plainly: nothing typed is lost (it is kept on this device and the server clock kept running).
-      if (/^#\/s\/attempt\//.test(location.hash)) state.notice = 'Your sign-in ended during the exam. Sign in again to carry on. The exam clock kept running on the server, and answers typed on this device are kept and sent when you reopen your exam.';
+      if (j.code === 'idle_timeout' || j.code === 'reauth') state.notice = j.error; // signed out for inactivity / safety: say why on the sign-in page
+      else if (/^#\/s\/attempt\//.test(location.hash)) state.notice = 'Your sign-in ended during the exam. Sign in again to carry on. The exam clock kept running on the server, and answers typed on this device are kept and sent when you reopen your exam.';
       state.user = null; location.hash = '#/login';
     } // the code screen handles its own 401 so it can explain why
     if (r.status === 403 && j.code === 'must_change') { location.hash = '#/password'; }
@@ -185,13 +186,18 @@ function render(html, { title = 'Eagle Labs Exam Portal', home = false, keepLoad
 // Navigation per role. [hash, label, icon, section]. The first entry is the role's home.
 const NAV = {
   admin: [['#/a', 'Overview', 'home', 'Platform'], ['#/a/exams', 'Exams', 'exam', 'Platform'], ['#/a/users', 'Users', 'users', 'People'], ['#/a/students', 'Students', 'grade', 'People'], ['#/a/classes', 'Classes', 'classes', 'Academics'], ['#/a/academics', 'Years & subjects', 'calendar', 'Academics'],
-    ['#/announcements', 'Announcements', 'megaphone', 'Communication'], ['#/a/audit', 'Audit log', 'shield', 'System'], ['#/a/settings', 'Settings', 'settings', 'System'], ['#/a/system', 'System health', 'pulse', 'System']],
+    ['#/announcements', 'Announcements', 'megaphone', 'Communication'], ['#/a/audit', 'Audit log', 'shield', 'System'], ['#/a/support', 'Support access', 'key', 'System'], ['#/a/settings', 'Settings', 'settings', 'System'], ['#/a/system', 'System health', 'pulse', 'System']],
   teacher: [['#/t', 'Dashboard', 'home', 'Workspace'], ['#/t/exams', 'Exams', 'exam', 'Workspace'], ['#/t/bank', 'Question bank', 'bank', 'Workspace'], ['#/t/grading', 'Grading', 'check', 'Workspace'],
     ['#/t/classes', 'Classes', 'classes', 'People'], ['#/t/students', 'Students', 'users', 'People'], ['#/t/insights', 'Question insights', 'insight', 'Analytics'], ['#/t/analytics', 'Analytics', 'chart', 'Analytics'], ['#/announcements', 'Announcements', 'megaphone', 'Analytics']],
   student: [['#/s', 'Dashboard', 'home', ''], ['#/s/results', 'Results', 'grade', ''], ['#/s/performance', 'Performance', 'trend', ''], ['#/announcements', 'Announcements', 'megaphone', '']]
 };
-const ROLE_LABEL = { admin: 'Administrator', teacher: 'Teacher', student: 'Student' };
-const navFor = u => NAV[u.role] || [];
+const ROLE_LABEL = { admin: 'Administrator', teacher: 'Teacher', student: 'Student', support: 'Support (read-only)' };
+// Support accounts get a read-only subset of the administrator pages; which ones depends on the scope the school granted (the SERVER enforces it).
+const SUPPORT_NAV = { technical: [['#/a/system', 'System health', 'pulse', 'Support'], ['#/a/exams', 'Exams', 'exam', 'Support'], ['#/a/academics', 'Years & subjects', 'calendar', 'Support'], ['#/a/settings', 'Settings', 'settings', 'Support']],
+  read: [['#/a', 'Overview', 'home', 'Support'], ['#/a/system', 'System health', 'pulse', 'Support'], ['#/a/exams', 'Exams', 'exam', 'Support'], ['#/a/users', 'Users', 'users', 'Support'], ['#/a/academics', 'Years & subjects', 'calendar', 'Support'], ['#/a/audit', 'Audit log', 'shield', 'Support'], ['#/a/settings', 'Settings', 'settings', 'Support']] };
+const navFor = u => u.role === 'support' ? (SUPPORT_NAV[u.support_scope] || SUPPORT_NAV.technical) : NAV[u.role] || [];
+// May a support account open this administrator page? (Only screens of its scope; detail pages of exams/users only with the "read" scope.)
+const supportMay = (u, path) => navFor(u).some(([h]) => path === h.slice(1)) || (u.support_scope === 'read' && /^\/a\/(exams|users)\/\d+$/.test(path));
 const activeNav = (u, here) => navFor(u).filter(([h]) => here === h || (h.length > 4 && here.startsWith(h + '/')) || (h.length > 4 && here.startsWith(h + '?'))).sort((a, b) => b[0].length - a[0].length)[0];
 function shell(u, inner, { narrow, crumbs }) {
   const here = location.hash, cur = activeNav(u, here), set = state.settings || {};
@@ -206,7 +212,7 @@ function shell(u, inner, { narrow, crumbs }) {
       <div class="tb-actions"><button class="searchbtn" id="srch" aria-label="Search (Ctrl+K)">${icon('search', 'sm')}<span>Search…</span><kbd>Ctrl K</kbd></button>
       <button class="iconbtn" id="bell" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">${icon('bell')}<span class="dot" id="bell-dot" ${state.unread ? '' : 'hidden'}>${state.unread > 9 ? '9+' : state.unread}</span></button>
       <button class="profbtn" id="prof" aria-haspopup="true" aria-expanded="false" aria-label="Account menu"><span class="avatar">${esc(initials(u.name))}</span><span class="pn">${esc(u.name)}</span></button></div></header>
-      <main id="main" class="${narrow ? 'narrow' : ''}">${inner}</main>
+      <main id="main" class="${narrow ? 'narrow' : ''}">${u.role === 'support' ? `<div class="alert warn" role="status">${icon('key', 'sm')} <b>Support access, read-only.</b> ${esc(u.support_scope === 'read' ? 'You can view accounts, results and the audit log.' : 'Technical pages only; no student data.')} Ends ${esc(fd(u.support_until))}. Everything you open is recorded in the school's audit log.</div>` : ''}${inner}</main>
       <div class="ft">${esc(set.footer_note || 'Made by Eagle Labs and Tch. Getamesay')}</div></div></div>`;
 }
 function page(inner, { title, narrow = false, keepLoader = false, crumbs = null } = {}) {
@@ -262,7 +268,7 @@ async function notifMenu(btn) {
 }
 function setUnread(n) { state.unread = n; const d = $('#bell-dot'); if (d) { d.hidden = !n; d.textContent = n > 9 ? '9+' : n; } }
 // Poll the unread count gently (once a minute, only while the tab is visible and the app shell is shown: never during an exam).
-setInterval(() => { if (state.user && !document.hidden && $('#app')) get('/api/notifications/count').then(r => setUnread(r.unread)).catch(() => {}); }, 60000);
+setInterval(() => { if (state.user && !document.hidden && $('#app')) api('/api/notifications/count', { background: true }).then(r => setUnread(r.unread)).catch(() => {}); }, 60000);
 // ---- command palette: pages + server search (role-scoped by the server) ----
 function palette() {
   if ($('dialog.palette')) return; closePops();
@@ -299,7 +305,7 @@ function loading() {
 }
 const errorPage = (e, retry) => { if (EagleLoader.isActive()) return EagleLoader.fail({ message: e.message, retry }); const m = `<div class="card">${empty('alert', e.status === 404 ? 'Not found' : 'Something went wrong', esc(e.message), '<button class="sec" id="rt">Try again</button>')}</div>`; if (state.user) page(m, { title: 'Error' }); else render(`<main id="main"><h1>Something went wrong</h1>${m}</main>`); $('#rt').onclick = retry; };
 // Error boundary for anything a view forgot to catch: tell the user instead of failing silently.
-addEventListener('unhandledrejection', e => { const m = e.reason?.message; if (m && e.reason?.status !== 401) toast(m, 'err'); });
+addEventListener('unhandledrejection', e => { const m = e.reason?.message; if (e.reason?.status === 401) { e.preventDefault(); return; } if (m) toast(m, 'err'); }); // a 401 already sent the person to the sign-in page
 
 const routes = []; const R = (re, fn, roles) => routes.push([re, fn, roles]);
 async function route() {
@@ -309,7 +315,9 @@ async function route() {
   if (state.user === null) { try { state.user = await meUser(); } catch { state.user = false; } }
   for (const [re, fn, roles] of routes) {
     const m = re.exec(path); if (!m) continue;
-    if (roles) { if (!state.user) return (location.hash = '#/login'); if (state.user.must_change && path !== '/password') return (location.hash = '#/password'); if (!roles.includes(state.user.role)) return (location.hash = '#/'); }
+    if (roles) { if (!state.user) return (location.hash = '#/login'); if (state.user.must_change && path !== '/password') return (location.hash = '#/password');
+      const okRole = roles.includes(state.user.role) || (state.user.role === 'support' && roles.includes('admin') && supportMay(state.user, path));
+      if (!okRole) return (location.hash = state.user.role === 'support' ? homeFor(state.user) : '#/'); }
     try { await fn(...m.slice(1)); } catch (e) { if (e.status !== 401) errorPage(e, route); } return;
   }
   location.hash = '#/';
@@ -343,7 +351,7 @@ async function boot() {
   catch (e) { state.bootFailed = true; return EagleLoader.fail({ title: 'We could not reach Eagle Labs Exam Portal', message: e.message || 'Check your internet connection and try again.', retry: boot }); }
   await dom; route();
 }
-const homeFor = u => u.role === 'teacher' ? '#/t' : u.role === 'admin' ? '#/a' : '#/s';
+const homeFor = u => u.role === 'teacher' ? '#/t' : u.role === 'admin' ? '#/a' : u.role === 'support' ? '#/a/system' : '#/s';
 
 /* ---- welcome + auth ---- */
 const authSide = () => { const s = state.settings || {}; return `<aside class="auth-side"><div class="brand"><img src="/img/emblem.png" alt="" width="42" height="42"><span>${esc(s.product_name || 'Eagle Labs Exam Portal')}</span></div>
@@ -364,7 +372,9 @@ R(/^\/$/, async () => {
 R(/^\/login$/, async () => {
   if (state.user === null) { try { state.user = await meUser(); } catch { state.user = false; } }
   if (state.user && !state.user.must_change) return (location.hash = homeFor(state.user));
-  render(`<div class="auth">${authSide()}<div class="auth-main"><main id="main" class="auth-box"><h1>Sign in</h1><p class="sub">Welcome back. Use the account your school created for you.</p><form class="card" id="f" novalidate>
+  const setup = await get('/api/setup/status').catch(() => null);
+  render(`<div class="auth">${authSide()}<div class="auth-main"><main id="main" class="auth-box"><h1>Sign in</h1><p class="sub">Welcome back. Use the account your school created for you.</p>
+    ${setup && setup.state === 'needs_owner' ? `<div class="alert info">${icon('key', 'sm')} This portal has no accounts yet. <a href="#/setup">Complete the one-time setup</a> to create the school's owner account.</div>` : ''}<form class="card" id="f" novalidate>
     <label class="f" for="em">Email</label><input id="em" type="email" autocomplete="username" required>
     <label class="f" for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
     ${state.notice ? `<div class="alert info" role="status">${esc(state.notice)}</div>` : ''}

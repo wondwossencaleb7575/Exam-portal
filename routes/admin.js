@@ -23,7 +23,15 @@ async function createUser(actor, { email, name, role, student_number }) {
   const temp = A.tempPassword(), id = await insertUser(actor, { email, name, role, student_number, pw_hash: await A.hashPw(temp) });
   return { id, email, name, role, temp_password: temp };
 }
+// Owner rule: administrator and support accounts can be changed (status, password, details, deletion) ONLY by an owner. Any
+// administrator still manages teachers and students. This stops any non-owner administrator from taking over a top account.
+const OWNER_ONLY = 'Only an owner can change administrator or support accounts. Ask the school\'s owner.';
+async function guardTarget(actor, userId) {
+  const t = await db.prepare('SELECT role FROM users WHERE id=?').get(userId);
+  if (t && ['admin', 'support'].includes(t.role) && !A.isOwner(actor)) throw new HttpError(403, OWNER_ONLY, { code: 'owner_only' });
+}
 async function resetPassword(actor, userId) {
+  await guardTarget(actor, userId);
   const u = await db.prepare('SELECT id,email,status FROM users WHERE id=?').get(userId); if (!u || u.status === 'deleted') notFound();
   const temp = A.tempPassword();
   await db.prepare('UPDATE users SET pw_hash=?,must_change=1 WHERE id=?').run(await A.hashPw(temp), u.id);
@@ -35,10 +43,10 @@ async function resetPassword(actor, userId) {
 // Sort keys map to fixed SQL (never text from the request).
 const SORTS = { name: 'lower(name),id', '-name': 'lower(name) DESC,id', created: 'created,id', '-created': 'created DESC,id', last_login: 'last_login NULLS FIRST,id', '-last_login': 'last_login DESC NULLS LAST,id', role: 'role,lower(name)' };
 r.get('/users', wrap(async (req, res) => {
-  const { page, size, offset } = paging(req), q = `%${String(req.query.q || '').trim()}%`, role = ['admin', 'teacher', 'student'].includes(req.query.role) ? req.query.role : null, status = ['active', 'suspended'].includes(req.query.status) ? req.query.status : null;
+  const { page, size, offset } = paging(req), q = `%${String(req.query.q || '').trim()}%`, role = ['admin', 'teacher', 'student', 'support'].includes(req.query.role) ? req.query.role : null, status = ['active', 'suspended'].includes(req.query.status) ? req.query.status : null;
   const w = "WHERE status<>'deleted' AND (name ILIKE ? OR email ILIKE ? OR student_number ILIKE ?) AND (?::text IS NULL OR role=?) AND (?::text IS NULL OR status=?)", p = [q, q, q, role, role, status, status];
   const total = (await db.prepare(`SELECT COUNT(*) n FROM users ${w}`).get(...p)).n;
-  res.json({ total, page, size, items: (await db.prepare(`SELECT id,email,name,role,student_number,status,created,last_login,email_verified_at,otp_exempt FROM users ${w} ORDER BY ${SORTS[req.query.sort] || 'role,name'} LIMIT ? OFFSET ?`).all(...p, size, offset)).map(u => ({ ...u, otp_required: OTP.requiredFor(u) })), otp_mode: OTP.config().mode });
+  res.json({ total, page, size, items: (await db.prepare(`SELECT id,email,name,role,student_number,status,created,last_login,email_verified_at,otp_exempt,is_owner,support_until,support_scope FROM users ${w} ORDER BY ${SORTS[req.query.sort] || 'role,name'} LIMIT ? OFFSET ?`).all(...p, size, offset)).map(u => ({ ...u, otp_required: OTP.requiredFor(u) })), otp_mode: OTP.config().mode, you_are_owner: A.isOwner(req.user) });
 }));
 // Administrative user list for download: no password hashes, tokens or temporary credentials.
 r.get('/users/export.csv', wrap(async (req, res) => {
@@ -48,15 +56,17 @@ r.get('/users/export.csv', wrap(async (req, res) => {
   await CSV.sendCsv(res, 'users', ['user_id', 'full_name', 'email', 'role', 'student_number', 'account_status', 'created_at', 'last_login'], (function* () { for (const u of rows) yield [u.id, u.name, u.email, u.role, u.student_number || '', u.status, iso(u.created), iso(u.last_login)]; })());
 }));
 r.post('/users', wrap(async (req, res) => {
-  if (!['admin', 'teacher', 'student'].includes(req.body.role)) fail('Choose a role.');
+  if (!['admin', 'teacher', 'student'].includes(req.body.role)) fail(req.body.role === 'support' ? 'Support access is granted on the Support access page, with an end date.' : 'Choose a role.');
+  if (req.body.role === 'admin' && !A.isOwner(req.user)) throw new HttpError(403, 'Only an owner can create administrator accounts.', { code: 'owner_only' });
   res.json(await createUser(req.user, req.body));
 }));
 r.patch('/users/:id', wrap(async (req, res) => {
+  await guardTarget(req.user, idOf(req.params.id));
   const id = idOf(req.params.id), u = await db.prepare('SELECT * FROM users WHERE id=?').get(id); if (!u || u.status === 'deleted') notFound(); // a deleted account is final
   if (req.body.status) {
     if (!['active', 'suspended'].includes(req.body.status)) fail('Invalid status.');
     if (id === req.user.id) fail('You cannot suspend your own account.');
-    try { await db.prepare('UPDATE users SET status=? WHERE id=?').run(req.body.status, id); } catch (e) { if (e?.code === '23001') throw new HttpError(409, LIFE.LAST_ADMIN); throw e; } // database guard: never the last active administrator
+    try { await db.prepare('UPDATE users SET status=? WHERE id=?').run(req.body.status, id); } catch (e) { if (e?.code === '23001') throw new HttpError(409, /owner/.test(e.message) ? LIFE.LAST_OWNER : LIFE.LAST_ADMIN); throw e; } // database guard: never the last active administrator
     if (req.body.status === 'suspended') { await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); await OTP.invalidateFor(id); }
     await audit(req.user, 'user.status', 'user', id, { from: u.status, to: req.body.status });
   }
@@ -82,9 +92,9 @@ r.patch('/users/:id', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 // ---- user lifecycle (see lib/userLifecycle.js). Same admin-only router guard as everything here; every rule is enforced in the engine. ----
-r.post('/users/:id/deactivate', wrap(async (req, res) => res.json(await LIFE.deactivate(req.user, idOf(req.params.id), req.body.reason))));
-r.post('/users/:id/restore', wrap(async (req, res) => res.json(await LIFE.restore(req.user, idOf(req.params.id), req.body.reason))));
-r.delete('/users/:id', wrap(async (req, res) => res.json(await LIFE.remove(req.user, idOf(req.params.id), req.body || {}))));
+r.post('/users/:id/deactivate', wrap(async (req, res) => { await guardTarget(req.user, idOf(req.params.id)); res.json(await LIFE.deactivate(req.user, idOf(req.params.id), req.body.reason)); }));
+r.post('/users/:id/restore', wrap(async (req, res) => { await guardTarget(req.user, idOf(req.params.id)); res.json(await LIFE.restore(req.user, idOf(req.params.id), req.body.reason)); }));
+r.delete('/users/:id', wrap(async (req, res) => { await guardTarget(req.user, idOf(req.params.id)); res.json(await LIFE.remove(req.user, idOf(req.params.id), req.body || {})); }));
 r.post('/users/:id/reset-password', wrap(async (req, res) => res.json({ temp_password: await resetPassword(req.user, idOf(req.params.id)) })));
 // ---- email delivery diagnostics (administrator only). Never returns the app password, only whether one is set. ----
 let lastEmailCheck = null;
@@ -126,7 +136,7 @@ r.get('/health', wrap(async (req, res) => {
   const n = async t => (await db.prepare(`SELECT COUNT(*) n FROM ${t}`).get()).n;
   const last = await db.prepare("SELECT MAX(ts) t FROM audit WHERE action='system.db_check'").get();
   const t0 = process.hrtime.bigint(); await db.prepare('SELECT 1').get(); const dbMs = Math.round(Number(process.hrtime.bigint() - t0) / 1e5) / 10;
-  res.json({ ok: true, db_latency_ms: dbMs, latest_migration: (await db.prepare('SELECT MAX(version) v FROM schema_migrations').get()).v, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n,
+  res.json({ ok: true, version: require('../package.json').version, db_latency_ms: dbMs, latest_migration: (await db.prepare('SELECT MAX(version) v FROM schema_migrations').get()).v, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n,
     sessions_active: (await db.prepare('SELECT COUNT(*) n FROM sessions WHERE expires>?').get(Date.now())).n, notifications_unread: (await db.prepare('SELECT COUNT(*) n FROM notifications WHERE read_at IS NULL').get()).n,
     login_failures_24h: (await db.prepare('SELECT COUNT(*) n FROM login_failures WHERE ts>?').get(Date.now() - 864e5)).n, uptime_s: Math.round(process.uptime()), db_bytes: (await db.prepare('SELECT pg_database_size(current_database()) n').get()).n, users: await n('users'), exams: await n('exams'), attempts_in_progress: (await db.prepare("SELECT COUNT(*) n FROM attempts WHERE status='in_progress'").get()).n, last_check: last?.t || null, node: process.version });
 }));
@@ -256,5 +266,72 @@ act('publish', async (req, e) => {
   await db.prepare("UPDATE exams SET status='published',published_at=?,updated=?,version=version+1 WHERE id=? AND status='draft'").run(Date.now(), Date.now(), e.id);
   await audit(req.user, 'exam.publish', 'exam', e.id, { by_admin: true, questions: eqs.length }); return { ok: true, notified: await OPS.announcePublished(e) };
 });
+
+/* ===================================================== school ownership: roles, owners, support access ===================================================== */
+const SUP = require('../lib/support');
+const ownerOnly = (req, msg) => { if (!A.isOwner(req.user)) throw new HttpError(403, msg || OWNER_ONLY, { code: 'owner_only' }); };
+const restrictMsg = e => e?.code === '23001' ? new HttpError(409, /owner/.test(e.message) ? LIFE.LAST_OWNER : LIFE.LAST_ADMIN) : e;
+// Staff role changes (teacher <-> administrator). Students are never converted: their records belong to the student role.
+r.post('/users/:id/role', wrap(async (req, res) => {
+  ownerOnly(req, 'Only an owner can change roles.');
+  const id = idOf(req.params.id), to = req.body.role; if (!['admin', 'teacher'].includes(to)) fail('A staff member can be a teacher or an administrator.');
+  if (id === req.user.id) fail('You cannot change your own role.');
+  const u = await db.prepare('SELECT id,role,status,is_owner FROM users WHERE id=?').get(id); if (!u || u.status === 'deleted') notFound();
+  if (!['admin', 'teacher'].includes(u.role)) fail('Only teacher and administrator accounts can change role.');
+  if (u.is_owner) fail('Remove owner status first.');
+  if (u.role === to) return res.json({ ok: true, role: to });
+  try { await db.prepare('UPDATE users SET role=?, permissions=? WHERE id=?').run(to, '{}', id); } catch (e) { throw restrictMsg(e); }
+  await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); // the new role applies from the next sign-in
+  await audit(req.user, 'user.role', 'user', id, { from: u.role, to }); res.json({ ok: true, role: to });
+}));
+r.post('/users/:id/owner', wrap(async (req, res) => {
+  ownerOnly(req, 'Only an owner can add or remove owners.');
+  const id = idOf(req.params.id), on = !!req.body.owner, u = await db.prepare('SELECT id,role,status,is_owner FROM users WHERE id=?').get(id);
+  if (!u || u.status === 'deleted') notFound(); if (on && (u.role !== 'admin' || u.status !== 'active')) fail('Only an active administrator can become an owner.');
+  try { await db.prepare('UPDATE users SET is_owner=? WHERE id=?').run(on ? 1 : 0, id); } catch (e) { throw restrictMsg(e); }
+  await audit(req.user, on ? 'owner.add' : 'owner.remove', 'user', id, {}); res.json({ ok: true, is_owner: on });
+}));
+// Support access. Any administrator can SEE who has access (transparency); only an owner can grant or revoke it.
+const supportRow = u => ({ id: u.id, name: u.name, email: u.email, status: u.status, scope: u.support_scope, scope_label: SUP.SCOPE_LABEL[u.support_scope], until: u.support_until, granted_by: u.granted_by_name || null, last_login: u.last_login, created: u.created,
+  active: u.status === 'active' && !SUP.expired(u) });
+r.get('/support', wrap(async (req, res) => {
+  const rows = await db.prepare("SELECT u.*, g.name granted_by_name FROM users u LEFT JOIN users g ON g.id=u.support_granted_by WHERE u.role='support' AND u.status<>'deleted' ORDER BY u.support_until DESC").all();
+  res.json({ items: rows.map(supportRow), max_days: SUP.MAX_DAYS, scopes: SUP.SCOPE_LABEL, you_are_owner: A.isOwner(req.user) });
+}));
+r.post('/support', wrap(async (req, res) => {
+  ownerOnly(req, 'Only an owner can grant support access.');
+  const email = String(req.body.email || '').trim().toLowerCase(); if (!EMAIL_RE.test(email) || email.length > 254) fail('Enter the support person\'s own email address (sign-in codes are sent there).');
+  const name = text(req.body.name, 80, { min: 1, label: 'Name' }), days = Math.floor(Number(req.body.days));
+  if (!(days >= 1 && days <= SUP.MAX_DAYS)) fail(`Support access lasts 1 to ${SUP.MAX_DAYS} days.`);
+  const scope = Object.keys(SUP.SCOPE_LABEL).includes(req.body.scope) ? req.body.scope : fail('Choose what support may see.');
+  const reason = text(req.body.reason, 300, { min: 3, label: 'Reason' }), until = Date.now() + days * 864e5, temp = A.tempPassword(), hash = await A.hashPw(temp);
+  const ex = await db.prepare('SELECT id,role,status FROM users WHERE email=?').get(email);
+  if (ex && ex.role !== 'support') fail('That email already belongs to a school account. Support needs its own separate account.');
+  if (ex && ex.status === 'deleted') fail('That support account was permanently deleted. Use another email address.');
+  let id;
+  if (ex) { // the same helper again: a fresh grant on the existing support account
+    id = ex.id; await db.prepare("UPDATE users SET name=?, pw_hash=?, must_change=1, status='active', support_until=?, support_scope=?, support_granted_by=? WHERE id=?").run(name, hash, until, scope, req.user.id, id);
+    await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); await OTP.invalidateFor(id);
+  } else {
+    try { id = (await db.prepare("INSERT INTO users(email,name,role,pw_hash,must_change,created,support_until,support_scope,support_granted_by) VALUES(?,?,'support',?,1,?,?,?,?) RETURNING id").run(email, name, hash, Date.now(), until, scope, req.user.id)).lastInsertRowid; }
+    catch (e) { throw friendly(e); }
+  }
+  await audit(req.user, 'support.grant', 'user', id, { email, scope, days, until, reason });
+  res.json({ id, email, until, scope, temp_password: temp });
+}));
+r.post('/support/:id/revoke', wrap(async (req, res) => {
+  ownerOnly(req, 'Only an owner can revoke support access.');
+  const id = idOf(req.params.id), u = await db.prepare("SELECT id,status,support_until FROM users WHERE id=? AND role='support'").get(id); if (!u || u.status === 'deleted') notFound();
+  const now = Date.now();
+  await db.prepare("UPDATE users SET status='suspended', support_until=LEAST(support_until, ?) WHERE id=?").run(now, id);
+  await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); await OTP.invalidateFor(id);
+  await audit(req.user, 'support.revoke', 'user', id, { reason: text(req.body.reason, 300) || null }); res.json({ ok: true });
+}));
+r.get('/support/:id/activity', wrap(async (req, res) => {
+  const id = idOf(req.params.id); if (!await db.prepare("SELECT 1 FROM users WHERE id=? AND role='support'").get(id)) notFound();
+  const { page, size, offset } = paging(req, 50, 200);
+  res.json({ page, size, total: (await db.prepare('SELECT COUNT(*) n FROM audit WHERE actor_id=? OR (resource=\'user\' AND resource_id=? AND action LIKE \'support.%\')').get(id, id)).n,
+    items: await db.prepare("SELECT id,ts,actor_email,action,detail FROM audit WHERE actor_id=? OR (resource='user' AND resource_id=? AND action LIKE 'support.%') ORDER BY id DESC LIMIT ? OFFSET ?").all(id, id, size, offset) });
+}));
 
 module.exports = r; module.exports.createUser = createUser; module.exports.resetPassword = resetPassword;

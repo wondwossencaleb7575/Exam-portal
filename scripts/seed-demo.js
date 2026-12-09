@@ -1,4 +1,10 @@
 // Creates DUMMY data for a pilot: 1 teacher, 3 students, 1 class, 6 questions, 1 published exam. Never use on production data.
+// The demo accounts share a PUBLISHED password, so this script refuses to run against anything but a database on this computer.
+const { isLocalUrl, hostOf } = require('../lib/pgconfig');
+if (process.env.NODE_ENV === 'production' || !isLocalUrl(process.env.DATABASE_URL || '')) {
+  console.error(`Refusing to seed demo accounts: the database is not on this computer (host "${hostOf(process.env.DATABASE_URL || '')}") or NODE_ENV=production. Demo accounts have a published password and must never exist in a real school.`);
+  process.exit(2);
+}
 const A = require('../lib/auth'), { db, tx, close } = require('../lib/db');
 (async () => {
   const hash = await A.hashPw('Demo-Pass-2026'), now = Date.now();

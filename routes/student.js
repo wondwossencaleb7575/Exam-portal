@@ -62,8 +62,9 @@ async function checkAccessCode(e, uid, given) {
   if (!e.access_code) return;
   const key = A.sha('access:' + e.id + ':' + uid), since = Date.now() - 600000;
   if ((await db.prepare("SELECT COUNT(*) n FROM login_failures WHERE scope='account' AND key_hash=? AND ts>?").get(key, since)).n >= 10) throw new HttpError(429, 'Too many wrong access codes. Wait 10 minutes or ask your invigilator.');
-  const ok = String(given ?? '').trim().toLowerCase(), want = e.access_code.toLowerCase();
-  if (ok.length !== want.length || !crypto.timingSafeEqual(Buffer.from(ok), Buffer.from(want))) {
+  // Compared as SHA-256 digests (always 32 bytes), so any input, including non-ASCII text, is a normal wrong answer that counts (SEC-06).
+  const ok = String(given ?? '').trim().toLowerCase().slice(0, 200), dig = s => crypto.createHash('sha256').update(s).digest();
+  if (!crypto.timingSafeEqual(dig(ok), dig(e.access_code.toLowerCase()))) {
     await db.prepare("INSERT INTO login_failures(ts,scope,key_hash) VALUES(?,'account',?)").run(Date.now(), key);
     throw new HttpError(403, ok ? 'That access code is not correct. Check it with your invigilator.' : 'This exam needs the access code your invigilator announces in the room.', { code: 'access_code' });
   }

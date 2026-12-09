@@ -219,7 +219,7 @@ test('web security hygiene: cookies, CSRF, headers, compression, brute force, an
   const page = await raw('/'), csp = page.headers.get('content-security-policy'); assert.match(csp, /script-src 'self'(;|$)/); assert.equal(/script-src[^;]*unsafe/.test(csp), false); assert.match(csp, /frame-ancestors 'none'/);
   assert.equal(page.headers.get('x-content-type-options'), 'nosniff'); assert.equal(page.headers.get('x-frame-options'), 'DENY'); assert.equal(page.headers.get('x-powered-by'), null); assert.ok(page.headers.get('x-request-id'));
   assert.equal((await raw('/core.js', { headers: { 'Accept-Encoding': 'gzip' } })).headers.get('content-encoding'), 'gzip');
-  const health = await (await raw('/api/health')).json(); assert.deepEqual(Object.keys(health).sort(), ['migrations', 'ok', 'version']); // reveals nothing about data
+  const health = await (await raw('/api/health')).json(); assert.deepEqual(Object.keys(health), ['ok']); // reveals nothing: not even the version or schema level (SEC-10; admins see those in /api/admin/health)
   // errors never leak SQL, paths or stack traces
   const probes = [await raw('/api/exams/abc'), await raw('/api/nope'), await raw('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'eagle' }, body: '{bad json' }), await c.get("/api/students?q=' OR 1=1; DROP TABLE users;--"), await raw('/api/students')];
   for (const r of probes) { const body = typeof r.status === 'number' && r.json ? JSON.stringify(await r.json()) : JSON.stringify(r.data); assert.equal(/SQLITE|node_modules|\.js:\d|at Object|stack|sqlite|\/home\/|relation "|column "|syntax error at or near|violates|constraint|ERROR:|\$1/i.test(body), false, body.slice(0, 200)); }
