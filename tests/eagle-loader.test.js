@@ -21,7 +21,8 @@ test('index.html: loading screen is the first thing in <body>, styled before the
   assert.ok(html.indexOf('/eagle-loader.js') < html.indexOf('/core.js'), 'eagle-loader.js must load before core.js (core calls EagleLoader)');
   assert.ok(/<script defer src="\/katex\/katex\.min\.js">/.test(html) && /<script defer src="\/katex\/contrib\/auto-render\.min\.js">/.test(html), 'KaTeX scripts must be deferred');
   assert.ok(/<link rel="stylesheet" href="\/katex\/katex\.min\.css" media="print" id="katex-css">/.test(html), 'KaTeX CSS must be non-blocking (core.js switches it to all)');
-  assert.ok(/<noscript>[\s\S]*#eagle-splash\{display:none\}/.test(html), 'a no-JavaScript visitor must not be left on an endless splash');
+  // (the rule lives in /noscript.css, linked from <noscript>: the CSP allows no inline <style>; headers-sweep.e2e.js checks it in a browser with JavaScript off)
+  assert.ok(/<noscript><link rel="stylesheet" href="\/noscript\.css">/.test(html) && /#eagle-splash\{display:none\}/.test(fs.readFileSync(path.join(__dirname, '../public/noscript.css'), 'utf8')), 'a no-JavaScript visitor must not be left on an endless splash');
   assert.ok(/class="es-failsafe"/.test(html));
 });
 

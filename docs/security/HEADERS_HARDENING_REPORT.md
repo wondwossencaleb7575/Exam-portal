@@ -207,7 +207,26 @@ Inventory of everything `index.html` loads:
 
 All tests ran locally against the real server and a local test database, with seeded throw-away accounts.
 
-TEST_RESULTS_PLACEHOLDER
+| Test | What it covers | Result |
+|---|---|---|
+| **Baseline**: strict policy forced onto the *old* front end (`SWEEP_FORCE_POLICY=1` in the sweep below) | How much would break | **993 violations**, 16 distinct, all `style-src-attr` (inline `style=""`). No COEP, CORS or static-file failures. |
+| **`tests/e2e/headers-sweep.e2e.js`** (headless Chromium, real server, real headers) | Per role, every page (desktop and phone):<br>• **Owner/admin:** all 18 admin pages, with the add-user and import dialogs and the notification bell<br>• **Teacher:** all 17 teacher pages, including exam editor, preview, results, attempt review, question bank, classes, grading, analytics and insights, with the bank dialog and remove-member confirm. Also on a Pixel 7.<br>• **Student:** all 9 student pages, including a released result with KaTeX maths and a **live exam in progress**. Desktop and iPhone 13.<br>• **Signed out:** the welcome and login pages.<br>Recorded throughout: every CSP violation, console error, page error, failed request and failed static file. | **0 violations, 0 problems.** The real response CSP equals the module, COEP is `require-corp`, `crossOriginIsolated === true`, KaTeX renders (≥ 3 formulas), the CSV export downloads (blob link), and with JavaScript off the `<noscript>` message is styled by `/noscript.css` with no errors. |
+| **Visual regression** (same sweep, full-page screenshots of all 62 views, old code vs new code) | The design is preserved | Pixel-identical on 46/62. The 16 that differ also differ between **two runs of the old code**. Each was inspected: only clock times (4:26 vs 4:30 PM), random receipt codes, latency (7 ms vs 6 ms) and memory figures. No layout, colour or size change, including the donut legend, meters and score bars that moved to `data-*`. |
+| `tests/security-headers.test.js` (new, 5 tests) | Strictness (no `unsafe-*`, wildcard, scheme or `blob:` source; every directive pinned), HSTS format, `vercel.json` parity, headers really sent on `/`, `/index.html`, JS, CSS, `noscript.css`, KaTeX CSS, `/api/health` and `/api/auth/me`, HSTS only in production, all assets same-origin | **5/5 pass** |
+| `npm test` (whole back-end and static suite, 263 tests) | Authentication, sessions, RBAC, APIs, DB/RLS, exams, grading, imports, plus the updated CSP assertions | **263/263 pass**. The first run had **1 failure**, caused by this change: `eagle-loader.test.js` grepped `index.html` for the old inline noscript rule. The test now checks `/noscript.css`, and the behaviour is also proven in the browser (above). Re-run: 263/263. |
+| `npm run test:e2e` (22 browser tests) | Login and logout, idle sign-out, the exam player (network loss, refresh, two tabs, timer, deadline auto-submit), keyboard-only use, a 360 px phone, results, notifications, access codes, blueprint editor, CSV import, admin oversight, phone drawer, setup/owner/support flow, plus the sweep | **22/22 pass**, all running under the new headers |
+| `npm run check` | Parse, CSP-safety (now including styles), SRI guard, migrations, secret scan | **Pass**. Each new rule was also shown to **fail** on a planted violation. |
+| Eagle-loader browser suite (26 checks, stub API), run on this branch **and** on unchanged `origin/main` | The loading screen under the real policy | **Same results on both**: 14 pass and 12 fail on `origin/main`, 13 pass and 13 fail on this branch. The 12 shared failures were already there before this change: the stub API predates the v4 front end (404s on newer endpoints, old page titles), and frame-pacing fails in software-rendered Chromium. The one extra failure on this branch is test 1, a layout shift of 0.0578. Re-run 4× on each codebase, it hit **both** (base 2/4, branch 1/4) with the identical value, so it's a timing flake, not a regression. **The stub suite needs updating to v4** (outside this task). |
+| `npm audit` | Dependencies | **0 vulnerabilities** |
+| Live, read-only | HTTP → HTTPS redirect and current headers of the portal host | `308` → HTTPS. Current HSTS is `max-age=31536000; includeSubDomains`. |
+
+**Not tested (PENDING):**
+- Firefox and Safari; only Chromium is automated.
+- The deployed site with the new headers; nothing is deployed.
+- Mozilla Observatory, securityheaders.com, SSL Labs, OWASP ZAP.
+- The apex and `www` domains.
+
+**External integrations:** none run in the browser. Database (Supabase Postgres), email and OTP are server-side, so browser security headers don't affect them, and their test suites pass (above).
 
 ## 11. Remaining security risks
 
