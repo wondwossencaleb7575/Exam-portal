@@ -30,7 +30,7 @@
 |---|---|
 | Parameterised SQL everywhere. Interpolations are only placeholder lists, fixed fragments, or allowlisted maps (`SORTS`, `AUDIENCE`, `COLUMN_OF`, fixed column names) | `lib/*.js`, `routes/*.js`, scan below |
 | One HTML-escaping helper used consistently. Only static strings go through the `html:true` dialog. KaTeX runs with `trust:false` | `public/core.js` |
-| CSP `script-src 'self'` (no inline scripts), `frame-ancestors 'none'`, nosniff, X-Frame-Options DENY, COOP, CORP, HSTS in production | `server.js`, `vercel.json` |
+| CSP `default-src 'none'`, `script-src 'self'` and `style-src 'self'` (no inline script or style), `frame-ancestors 'none'`, nosniff, X-Frame-Options DENY, COOP, CORP, COEP `require-corp`, HSTS in production (2026-12-09 hardening, `HEADERS_HARDENING_REPORT.md`) | `lib/securityHeaders.js` → `server.js`, `vercel.json` |
 | CSRF defence: custom `X-Requested-With: eagle` header plus Origin host check on every state change, and `SameSite=Strict` cookies. No CORS is enabled | `server.js`, `lib/auth.js` |
 | Cookies `HttpOnly; SameSite=Strict; Secure` (production) | `lib/auth.js` |
 | Session token stored hashed. A new token on every sign-in (no fixation). Other sessions end on password change, deactivation and role change | `lib/auth.js`, `routes/auth.js`, `lib/userLifecycle.js` |

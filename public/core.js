@@ -3,6 +3,22 @@
 const EagleLoader = window.EagleLoader || { begin() {}, end() {}, cancel() {}, fail() {}, message() {}, isActive: () => false, isFailed: () => false };
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Strict CSP (style-src-attr is blocked): markup never carries style attributes; static looks are classes (style.css, "u-" utilities).
+// The few truly dynamic values (meter/bar sizes, chart legend colours) travel as typed data-* attributes and are applied here through the
+// CSSOM, which CSP allows. Only these properties, and only a number (clamped to 0–100 %) or a design-token / hex colour, so injected
+// markup cannot smuggle arbitrary CSS through this path. A MutationObserver applies them to everything rendered, before it is painted.
+const STYLE_DATA = {
+  w: (el, v) => { const n = Number(v); if (v !== '' && Number.isFinite(n)) el.style.width = Math.max(0, Math.min(100, n)) + '%'; },
+  h: (el, v) => { const n = Number(v); if (v !== '' && Number.isFinite(n)) el.style.height = Math.max(0, Math.min(100, n)) + '%'; },
+  bg: (el, v) => { if (/^(var\(--[a-z0-9-]+\)|#[0-9a-f]{3,8})$/i.test(v)) el.style.background = v; }
+};
+const STYLE_SEL = Object.keys(STYLE_DATA).map(k => `[data-${k}]`).join(',');
+function applyStyleData(root) {
+  if (!root.querySelectorAll) return;
+  for (const el of root.matches(STYLE_SEL) ? [root, ...root.querySelectorAll(STYLE_SEL)] : root.querySelectorAll(STYLE_SEL))
+    for (const k in STYLE_DATA) if (el.hasAttribute('data-' + k)) STYLE_DATA[k](el, el.getAttribute('data-' + k));
+}
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) applyStyleData(n); }).observe(document.documentElement, { childList: true, subtree: true });
 const state = { user: null, settings: null, dashSeen: {}, bootFailed: false, unread: 0 };
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } }; // display preferences only
 // Text size (display preference only, kept in this browser). Steps in px; html font-size follows --fs so every rem-based size scales together.
@@ -105,7 +121,7 @@ function modal(html, { wide = false, cls = '' } = {}) {
 }
 // Confirmation for consequential actions.
 const confirmDlg = (title, msg, { ok = 'Confirm', danger = false, html = false } = {}) => new Promise(res => {
-  const d = modal(`<h2>${esc(title)}</h2><div>${html ? msg : `<p class="mu" style="font-size:.95rem">${esc(msg)}</p>`}</div><div class="dlg-actions"><button id="n" class="sec">Cancel</button><button id="y" class="${danger ? 'dng' : ''}">${esc(ok)}</button></div>`);
+  const d = modal(`<h2>${esc(title)}</h2><div>${html ? msg : `<p class="u-fs-_95rem mu">${esc(msg)}</p>`}</div><div class="dlg-actions"><button id="n" class="sec">Cancel</button><button id="y" class="${danger ? 'dng' : ''}">${esc(ok)}</button></div>`);
   let v = false; $('#y', d).onclick = () => { v = true; d.close(); }; $('#n', d).onclick = () => d.close(); d.addEventListener('close', () => res(v));
 });
 // Small form dialog. `fields` is HTML; `read(dialog)` returns the body to send; `run(body)` performs the request. Required fields are checked before sending.
@@ -127,13 +143,13 @@ function validateForm(form) {
   }
   if (first) { first.focus(); return false; } return true;
 }
-const pager = (total, page, size) => { const pages = Math.max(1, Math.ceil(total / size)); return total > size ? `<div class="pager"><span class="mu">Page ${page} of ${pages} · ${total} total</span><button class="sec sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>${icon('chevL', 'sm')} Previous</button><button class="sec sm" data-pg="${page + 1}" ${page >= pages ? 'disabled' : ''}>Next ${icon('chevR', 'sm')}</button></div>` : `<div class="mu" style="margin-top:10px">${total} total</div>`; };
+const pager = (total, page, size) => { const pages = Math.max(1, Math.ceil(total / size)); return total > size ? `<div class="pager"><span class="mu">Page ${page} of ${pages} · ${total} total</span><button class="sec sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>${icon('chevL', 'sm')} Previous</button><button class="sec sm" data-pg="${page + 1}" ${page >= pages ? 'disabled' : ''}>Next ${icon('chevR', 'sm')}</button></div>` : `<div class="u-mt-10px mu">${total} total</div>`; };
 const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
 // Design-system building blocks used by every role's pages.
 const ph = (title, sub = '', actions = '', eyebrow = '') => `<div class="ph"><div>${eyebrow ? `<div class="eyebrow">${esc(eyebrow)}</div>` : ''}<h1>${esc(title)}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${actions ? `<div class="gap">${actions}</div>` : ''}</div>`;
 const kpi = (label, value, sub = '', ic = '') => `<div class="kpi"><div class="k">${ic ? icon(ic, 'sm') : ''}${esc(label)}</div><div class="v">${value ?? '–'}</div>${sub ? `<div class="s">${sub}</div>` : ''}</div>`;
 const empty = (ic, title, text = '', action = '') => `<div class="empty">${`<div class="ei">${icon(ic)}</div>`}<h3>${esc(title)}</h3>${text ? `<p>${text}</p>` : ''}${action}</div>`;
-const meter = (p, cls = '') => `<div class="meter ${cls}" role="img" aria-label="${p == null ? 'no data' : Math.round(p) + ' percent'}"><i style="width:${Math.max(0, Math.min(100, p || 0))}%"></i></div>`;
+const meter = (p, cls = '') => `<div class="meter ${cls}" role="img" aria-label="${p == null ? 'no data' : Math.round(p) + ' percent'}"><i data-w="${Math.max(0, Math.min(100, p || 0))}"></i></div>`;
 const tone = (p, pass = 50) => p == null ? '' : p >= Math.max(pass, 75) ? 'ok' : p >= pass ? '' : p >= pass - 15 ? 'warn' : 'bad';
 const hbars = (items, { max = 100, suffix = '%', pass = null } = {}) => items.length ? items.map(i => `<div class="hbar"><span class="l" title="${esc(i.label)}">${esc(i.label)}</span>${meter(i.value / max * 100, pass != null ? tone(i.value, pass) : '')}<span class="v">${i.value == null ? '–' : num(i.value) + suffix}</span></div>`).join('') : '<p class="mu">No data yet.</p>';
 // SVG charts: drawn from real numbers only; a chart with no data says so instead of drawing an empty frame.
@@ -160,8 +176,8 @@ function donut(parts, { size = 120, label = '' } = {}) {
   const r = 46, c = 2 * Math.PI * r; let off = 0;
   return `<div class="donut"><svg width="${size}" height="${size}" viewBox="0 0 120 120" role="img" aria-label="${parts.map(p => `${esc(p.label)} ${p.value}`).join(', ')}"><circle cx="60" cy="60" r="${r}" fill="none" stroke="var(--surface-3)" stroke-width="14"/>
     ${parts.filter(p => p.value).map(p => { const l = p.value / total * c, s = `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${p.color}" stroke-width="14" stroke-dasharray="${l.toFixed(2)} ${(c - l).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 60 60)"><title>${esc(p.label)}: ${p.value}</title></circle>`; off += l; return s; }).join('')}
-    <text x="60" y="58" text-anchor="middle" style="font:700 20px var(--font);fill:var(--ink)">${total}</text><text x="60" y="76" text-anchor="middle" style="font:500 10px var(--font);fill:var(--text-3)">${esc(label)}</text></svg>
-    <div class="legend" style="flex-direction:column;gap:6px">${parts.map(p => `<span><i style="background:${p.color}"></i>${esc(p.label)} <b>${p.value}</b></span>`).join('')}</div></div>`;
+    <text x="60" y="58" text-anchor="middle" class="u-font-700-20px-font u-fill-ink">${total}</text><text x="60" y="76" text-anchor="middle" class="u-font-500-10px-font u-fill-text-3">${esc(label)}</text></svg>
+    <div class="u-fd-column u-gap-6px legend">${parts.map(p => `<span><i data-bg="${p.color}"></i>${esc(p.label)} <b>${p.value}</b></span>`).join('')}</div></div>`;
 }
 // Download a server file (CSV/PDF) with the session cookie; shows a toast instead of navigating away on an error.
 async function download(url) {
@@ -242,7 +258,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && state.user && $('#app')) { e.preventDefault(); palette(); }
 });
 function profileMenu(btn, u) {
-  const t = theme(), p = openPop(btn, `<div class="ph2"><div style="display:flex;gap:10px;align-items:center"><span class="avatar">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="xs">${esc(u.email)} · ${esc(ROLE_LABEL[u.role])}</div></div></div></div><hr>
+  const t = theme(), p = openPop(btn, `<div class="ph2"><div class="u-d-flex u-gap-10px u-ai-center"><span class="avatar">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="xs">${esc(u.email)} · ${esc(ROLE_LABEL[u.role])}</div></div></div></div><hr>
     <a class="mi" role="menuitem" href="#/account">${icon('user')}Account &amp; preferences</a><a class="mi" role="menuitem" href="#/password">${icon('lock')}Change password</a><a class="mi" role="menuitem" href="#/notifications">${icon('bell')}All notifications</a><hr>
     <div class="ph2"><span class="xs">Theme</span><div class="seg" role="group" aria-label="Theme">${THEMES.map(x => `<button type="button" data-th="${x}" aria-pressed="${t === x}" title="${x}">${icon(x === 'system' ? 'monitor' : x === 'light' ? 'sun' : 'moon', 'sm')}</button>`).join('')}</div></div>
     <div class="ph2"><span class="xs">Text size</span><div class="seg" role="group" aria-label="Text size"><button type="button" id="tsm" aria-label="Smaller text">A−</button><button type="button" id="tsp" aria-label="Larger text">A+</button></div></div><hr>
@@ -254,7 +270,7 @@ function profileMenu(btn, u) {
   $('#lo', p).onclick = async () => { closePops(); await post('/api/auth/logout').catch(() => {}); state.user = null; state.dashSeen = {}; state.unread = 0; location.hash = '#/'; };
 }
 const NKIND = { exam_published: ['exam', 'accent'], exam_upcoming: ['clock', 'warn'], exam_cancelled: ['x', 'bad'], result_released: ['grade', 'ok'], announcement: ['megaphone', 'accent'], grading: ['check', ''], system: ['info', ''] };
-const notifItem = n => { const [ic, c] = NKIND[n.kind] || ['info', '']; return `<a class="notif ${n.read_at ? '' : 'unread'}" href="${esc(n.link || '#/notifications')}" data-nid="${n.id}"><span class="ic ${c}">${icon(ic, 'sm')}</span><span style="min-width:0"><div class="t">${esc(n.title)}</div>${n.body ? `<div class="d">${esc(n.body)}</div>` : ''}<div class="w" title="${esc(fd(n.created))}">${esc(ago(n.created))}</div></span></a>`; };
+const notifItem = n => { const [ic, c] = NKIND[n.kind] || ['info', '']; return `<a class="notif ${n.read_at ? '' : 'unread'}" href="${esc(n.link || '#/notifications')}" data-nid="${n.id}"><span class="ic ${c}">${icon(ic, 'sm')}</span><span class="u-minw-0"><div class="t">${esc(n.title)}</div>${n.body ? `<div class="d">${esc(n.body)}</div>` : ''}<div class="w" title="${esc(fd(n.created))}">${esc(ago(n.created))}</div></span></a>`; };
 async function notifMenu(btn) {
   const p = openPop(btn, `<div class="ph2"><b>Notifications</b><button class="ghost sm" id="nra">Mark all read</button></div><div class="notif-list" id="nl"><div class="sk t"></div><div class="sk t"></div><div class="sk t"></div></div><hr><a class="mi" href="#/notifications">${icon('bell')}View all</a>`);
   if (!p) return; p.style.width = 'min(380px,94vw)';
@@ -280,7 +296,7 @@ function palette() {
     items = [...pg, ...remote.map(r => ({ ...r, ic: TI[r.type] || 'file' }))]; sel = Math.min(sel, Math.max(0, items.length - 1));
     $('#pr', d).innerHTML = (pg.length ? `<div class="pg-h">Pages</div>` : '') + pg.map((p, i) => `<a class="pi" role="option" href="${p.link}" aria-selected="${i === sel}">${icon(p.ic, 'sm')}${esc(p.title)}</a>`).join('')
       + (remote.length ? `<div class="pg-h">Results</div>` + remote.map((r, k) => `<a class="pi" role="option" href="${esc(r.link)}" aria-selected="${pg.length + k === sel}">${icon(TI[r.type] || 'file', 'sm')}<span>${esc(r.title)}</span><small>${esc(r.sub || r.type)}</small></a>`).join('') : '')
-      + (!items.length ? `<div class="empty" style="padding:22px">${esc(q.length < 2 ? 'Type at least 2 characters.' : 'Nothing found.')}</div>` : '');
+      + (!items.length ? `<div class="u-p-22px empty">${esc(q.length < 2 ? 'Type at least 2 characters.' : 'Nothing found.')}</div>` : '');
     $$('.pi', d).forEach(a => a.addEventListener('click', () => d.close()));
   };
   let seq = 0; const remote = debounce(async () => { const q = $('#pq', d).value.trim(), my = ++seq; if (q.length < 2) return draw(); try { const r = await get('/api/search?q=' + encodeURIComponent(q)); if (my === seq && d.open) draw(r.items); } catch { draw(); } }, 220);
@@ -293,7 +309,7 @@ function palette() {
 }
 // Which views get the full eagle screen: a user's FIRST dashboard load of the session, and opening/resuming an exam. Every other load keeps the small spinner.
 const FULL_LOAD = [[/^#\/s$/, 'dashboard'], [/^#\/t$/, 'dashboard'], [/^#\/a(\/users)?$/, 'dashboard'], [/^#\/s\/attempt\/\d+$/, 'exam']];
-const skeleton = () => `<div class="sk h"></div><div class="g4">${'<div class="kpi"><div class="sk t" style="width:50%"></div><div class="sk t" style="height:26px;width:70%"></div></div>'.repeat(4)}</div><div class="card"><div class="sk t"></div><div class="sk t" style="width:80%"></div><div class="sk t" style="width:60%"></div><div class="sk b" style="margin-top:14px"></div></div>`;
+const skeleton = () => `<div class="sk h"></div><div class="g4">${'<div class="kpi"><div class="u-w-50pct sk t"></div><div class="u-h-26px u-w-70pct sk t"></div></div>'.repeat(4)}</div><div class="card"><div class="sk t"></div><div class="u-w-80pct sk t"></div><div class="u-w-60pct sk t"></div><div class="u-mt-14px sk b"></div></div>`;
 function loading() {
   const hit = FULL_LOAD.find(([re]) => re.test(location.hash)), kind = hit && hit[1], role = state.user && state.user.role;
   if (kind === 'exam') EagleLoader.begin({ context: 'exam', delay: 150, retry: route });
@@ -378,11 +394,11 @@ R(/^\/login$/, async () => {
     <label class="f" for="em">Email</label><input id="em" type="email" autocomplete="username" required>
     <label class="f" for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
     ${state.notice ? `<div class="alert info" role="status">${esc(state.notice)}</div>` : ''}
-    <div class="alert err" id="er" role="alert" hidden></div><button type="submit" class="block lg" style="margin-top:16px">Sign in</button>
-    <p class="mu" style="margin-top:14px">There is no public sign-up. Your teacher or administrator creates your account. Forgot your password? Ask them for a reset.</p></form>
+    <div class="alert err" id="er" role="alert" hidden></div><button type="submit" class="u-mt-16px block lg">Sign in</button>
+    <p class="u-mt-14px mu">There is no public sign-up. Your teacher or administrator creates your account. Forgot your password? Ask them for a reset.</p></form>
     ${state.codeLogin ? `<form class="card" id="cf" novalidate><h2>No password? Use an email code</h2><p class="mu">Students can sign in with a 6-digit code sent to the email address on their account. Your first sign-in must use the temporary password from your teacher.</p>
     <label class="f" for="ce">Email</label><input id="ce" type="email" autocomplete="email" required><div class="alert err" id="ce-er" role="alert" hidden></div>
-    <button type="submit" class="sec block" style="margin-top:14px">Email me a code</button></form>` : ''}<p style="text-align:center"><a href="#/">${icon('chevL', 'sm')} Home</a></p></main></div></div>`, { title: 'Sign in' });
+    <button type="submit" class="u-mt-14px sec block">Email me a code</button></form>` : ''}<p class="u-ta-center"><a href="#/">${icon('chevL', 'sm')} Home</a></p></main></div></div>`, { title: 'Sign in' });
   state.notice = null;
   $('#f').onsubmit = async e => { e.preventDefault(); if (!validateForm(e.target)) return; const b = $('button', e.target); b.disabled = true; $('#er').hidden = true;
     EagleLoader.begin({ context: 'auth', delay: 250 });
@@ -399,7 +415,7 @@ const passwordForm = () => `<form class="card" id="f" novalidate>
     <label class="f" for="c">Current password</label><input id="c" type="password" autocomplete="current-password" required>
     <label class="f" for="n">New password</label><input id="n" type="password" autocomplete="new-password" required minlength="10"><div class="help">At least 10 characters, with letters and a number.</div>
     <label class="f" for="n2">Repeat the new password</label><input id="n2" type="password" autocomplete="new-password" required>
-    <div class="alert err" id="er" role="alert" hidden></div><div class="row l" style="margin-top:16px"><button>Save password</button></div></form>`;
+    <div class="alert err" id="er" role="alert" hidden></div><div class="u-mt-16px row l"><button>Save password</button></div></form>`;
 function bindPassword() {
   $('#f').onsubmit = async e => { e.preventDefault(); if (!validateForm(e.target)) return; $('#er').hidden = true;
     if ($('#n').value !== $('#n2').value) { $('#er').hidden = false; $('#er').textContent = 'The two new passwords are different.'; return; }
@@ -415,9 +431,9 @@ R(/^\/password$/, async () => {
 /* ---- shared pages: account, notifications, announcements (every role) ---- */
 R(/^\/account$/, async () => {
   const u = state.user, s = state.settings || {}, t = theme();
-  page(ph('Account & preferences', 'Your profile and how the portal looks on this device.') + `<div class="g2"><div class="card"><div class="card-h"><h2>Profile</h2></div><div style="display:flex;gap:14px;align-items:center;margin-bottom:14px"><span class="avatar" style="width:48px;height:48px;font-size:1rem">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="mu">${esc(ROLE_LABEL[u.role])}</div></div></div>
+  page(ph('Account & preferences', 'Your profile and how the portal looks on this device.') + `<div class="g2"><div class="card"><div class="card-h"><h2>Profile</h2></div><div class="u-d-flex u-gap-14px u-ai-center u-mb-14px"><span class="u-w-48px u-h-48px u-fs-1rem avatar">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="mu">${esc(ROLE_LABEL[u.role])}</div></div></div>
     <dl class="kv"><dt>Email</dt><dd>${esc(u.email)}</dd>${u.student_number ? `<dt>Student number</dt><dd>${esc(u.student_number)}</dd>` : ''}<dt>School</dt><dd>${esc(s.school_name || '')}</dd><dt>Time zone</dt><dd>${esc(schoolTz())}</dd></dl>
-    <p class="help" style="margin-top:14px">Your name and email are managed by your school. Ask an administrator if they need to change.</p><a class="btn sec" href="#/password">${icon('lock', 'sm')} Change password</a></div>
+    <p class="u-mt-14px help">Your name and email are managed by your school. Ask an administrator if they need to change.</p><a class="btn sec" href="#/password">${icon('lock', 'sm')} Change password</a></div>
     <div class="card"><div class="card-h"><h2>Appearance</h2></div><label class="f">Theme</label><div class="seg" role="group" aria-label="Theme">${THEMES.map(x => `<button type="button" data-th="${x}" aria-pressed="${t === x}">${icon(x === 'system' ? 'monitor' : x === 'light' ? 'sun' : 'moon', 'sm')} ${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div>
     <label class="f">Text size</label><div class="seg"><button type="button" id="a-tsm">A− Smaller</button><button type="button" id="a-tsp">A+ Larger</button></div><p class="help">Saved on this device only.</p></div></div>`, { title: 'Account', narrow: true });
   $$('[data-th]').forEach(b => b.onclick = () => { setTheme(b.dataset.th); $$('[data-th]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
@@ -428,7 +444,7 @@ R(/^\/notifications$/, async () => {
   const draw = async () => {
     const r = await get('/api/notifications?' + qs_({ page: f.page, size: 20, unread: f.unread })); setUnread(r.unread);
     page(ph('Notifications', `${r.unread} unread.`, `<div class="seg"><button data-u="" aria-pressed="${!f.unread}">All</button><button data-u="1" aria-pressed="${f.unread === '1'}">Unread</button></div><button class="sec" id="ra" ${r.unread ? '' : 'disabled'}>${icon('check', 'sm')} Mark all read</button>`)
-      + `<div class="card">${r.items.length ? r.items.map(n => `<div style="display:flex;align-items:center;gap:6px">${notifItem(n).replace('class="notif', 'style="flex:1" class="notif')}<button class="iconbtn" data-dn="${n.id}" aria-label="Delete notification">${icon('trash', 'sm')}</button></div>`).join('') + pager(r.total, r.page, r.size) : empty('bell', 'No notifications', f.unread ? 'Everything is read.' : 'New exams, results and announcements will appear here.')}</div>`, { title: 'Notifications', narrow: true });
+      + `<div class="card">${r.items.length ? r.items.map(n => `<div class="u-d-flex u-ai-center u-gap-6px">${notifItem(n).replace('class="notif', 'class="u-flex-1 notif')}<button class="iconbtn" data-dn="${n.id}" aria-label="Delete notification">${icon('trash', 'sm')}</button></div>`).join('') + pager(r.total, r.page, r.size) : empty('bell', 'No notifications', f.unread ? 'Everything is read.' : 'New exams, results and announcements will appear here.')}</div>`, { title: 'Notifications', narrow: true });
     $$('[data-u]').forEach(b => b.onclick = () => { f.unread = b.dataset.u; f.page = 1; draw(); });
     $$('[data-pg]').forEach(b => b.onclick = () => { f.page = +b.dataset.pg; draw(); });
     $$('[data-nid]').forEach(a => a.addEventListener('click', () => post(`/api/notifications/${a.dataset.nid}/read`).catch(() => {})));
@@ -442,7 +458,7 @@ R(/^\/announcements$/, async () => {
   const draw = async () => {
     const r = await get('/api/notifications/announcements?page=' + f.page);
     page(ph('Announcements', admin ? 'Messages to students and staff. Each recipient also gets a notification.' : 'Messages from your school administration.', admin ? `<button id="na">${icon('plus', 'sm')} New announcement</button>` : '')
-      + (r.items.length ? r.items.map(a => `<article class="card"><div class="row"><h2 style="margin:0">${esc(a.title)}</h2><span class="tag">${esc(AUD[a.audience])}</span></div><div class="xs" style="margin:4px 0 10px">${esc(a.author)} · ${esc(fd(a.created))}${admin ? ` · ${a.recipients} recipients` : ''}</div><div style="white-space:pre-wrap">${esc(a.body)}</div></article>`).join('') + pager(r.total, r.page, r.size)
+      + (r.items.length ? r.items.map(a => `<article class="card"><div class="row"><h2 class="u-m-0">${esc(a.title)}</h2><span class="tag">${esc(AUD[a.audience])}</span></div><div class="u-m-4px-0-10px xs">${esc(a.author)} · ${esc(fd(a.created))}${admin ? ` · ${a.recipients} recipients` : ''}</div><div class="u-ws-pre-wrap">${esc(a.body)}</div></article>`).join('') + pager(r.total, r.page, r.size)
         : `<div class="card">${empty('megaphone', 'No announcements yet', admin ? 'Post the first one to reach students and staff.' : 'Announcements from your school will appear here.')}</div>`), { title: 'Announcements', narrow: true });
     $$('[data-pg]').forEach(b => b.onclick = () => { f.page = +b.dataset.pg; draw(); });
     if ($('#na')) $('#na').onclick = async () => {

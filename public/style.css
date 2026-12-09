@@ -4,6 +4,131 @@
    reserved for highlights. System fonts only (fast on slow links, nothing downloaded, CSP font-src 'self').
    Legacy variable names (--navy, --blue, --g100 ...) are kept as aliases so every older view inherits the new look.
    ===================================================================================================================== */
+/* ---- Utilities (strict CSP) ------------------------------------------------------------------------------------------------------
+   The Content-Security-Policy blocks style="" attributes (no 'unsafe-inline' in style-src), so one-off looks are these classes, one per
+   declaration, named u-<property>-<value>. They are !important so they keep the priority the inline styles they replace had (above every
+   normal rule), and they sit at the TOP of this file so every existing !important rule below ([hidden], print) still wins over them, as it
+   did over inline styles. Dynamic sizes and chart colours are data-w / data-h / data-bg attributes applied by applyStyleData (core.js). */
+.u-ai-center{align-items:center!important}
+.u-ai-end{align-items:end!important}
+.u-ai-flex-start{align-items:flex-start!important}
+.u-as-end{align-self:end!important}
+.u-bg-15803d{background:#15803d!important}
+.u-bg-b45309{background:#b45309!important}
+.u-bg-chart-1{background:var(--chart-1)!important}
+.u-bg-inherit{background:inherit!important}
+.u-bg-ok-soft{background:var(--ok-soft)!important}
+.u-bg-warn{background:var(--warn)!important}
+.u-bl-bad{border-left:4px solid var(--bad)!important}
+.u-bl-g400{border-left:4px solid var(--g400)!important}
+.u-bl-ok{border-left:4px solid var(--ok)!important}
+.u-bottom-0{bottom:0!important}
+.u-br-50pct{border-radius:50%!important}
+.u-br-6px{border-radius:6px!important}
+.u-bt-1px-solid-border{border-top:1px solid var(--border)!important}
+.u-bt-1px-solid-g100{border-top:1px solid var(--g100)!important}
+.u-c-bad{color:var(--bad)!important}
+.u-c-ok{color:var(--ok)!important}
+.u-cur-pointer{cursor:pointer!important}
+.u-d-flex{display:flex!important}
+.u-d-inline{display:inline!important}
+.u-d-inline-grid{display:inline-grid!important}
+.u-fd-column{flex-direction:column!important}
+.u-ff-mono{font-family:var(--mono)!important}
+.u-fill-ink{fill:var(--ink)!important}
+.u-fill-text-3{fill:var(--text-3)!important}
+.u-flex-1{flex:1!important}
+.u-font-500-10px-font{font:500 10px var(--font)!important}
+.u-font-700-20px-font{font:700 20px var(--font)!important}
+.u-fs-1_1rem{font-size:1.1rem!important}
+.u-fs-1_3rem{font-size:1.3rem!important}
+.u-fs-1rem{font-size:1rem!important}
+.u-fs-_95rem{font-size:.95rem!important}
+.u-fw-nowrap{flex-wrap:nowrap!important}
+.u-gap-10px{gap:10px!important}
+.u-gap-14px{gap:14px!important}
+.u-gap-6px{gap:6px!important}
+.u-h-26px{height:26px!important}
+.u-h-48px{height:48px!important}
+.u-h-56px{height:56px!important}
+.u-h-auto{height:auto!important}
+.u-ls-_12em{letter-spacing:.12em!important}
+.u-m-0{margin:0!important}
+.u-m-10px-0{margin:10px 0!important}
+.u-m-10px-0-0{margin:10px 0 0!important}
+.u-m-10px-auto{margin:10px auto!important}
+.u-m-18px-0{margin:18px 0!important}
+.u-m-2px-0-4px{margin:2px 0 4px!important}
+.u-m-2px-0-6px{margin:-2px 0 6px!important}
+.u-m-4px-0{margin:4px 0!important}
+.u-m-4px-0-10px{margin:4px 0 10px!important}
+.u-m-6px-0{margin:6px 0!important}
+.u-m-8px-0{margin:8px 0!important}
+.u-maxh-40vh{max-height:40vh!important}
+.u-maxh-44vh{max-height:44vh!important}
+.u-maxh-50vh{max-height:50vh!important}
+.u-maxh-60vh{max-height:60vh!important}
+.u-maxw-0{max-width:0!important}
+.u-maxw-1100px{max-width:1100px!important}
+.u-maxw-180px{max-width:180px!important}
+.u-maxw-200px{max-width:200px!important}
+.u-maxw-220px{max-width:220px!important}
+.u-maxw-260px{max-width:260px!important}
+.u-maxw-300px{max-width:300px!important}
+.u-maxw-320px{max-width:320px!important}
+.u-maxw-560px{max-width:560px!important}
+.u-maxw-90px{max-width:90px!important}
+.u-mb-0{margin-bottom:0!important}
+.u-mb-12px{margin-bottom:12px!important}
+.u-mb-14px{margin-bottom:14px!important}
+.u-minw-0{min-width:0!important}
+.u-minw-130px{min-width:130px!important}
+.u-minw-140px{min-width:140px!important}
+.u-minw-150px{min-width:150px!important}
+.u-ml-auto{margin-left:auto!important}
+.u-mt-10px{margin-top:10px!important}
+.u-mt-12px{margin-top:12px!important}
+.u-mt-14px{margin-top:14px!important}
+.u-mt-16px{margin-top:16px!important}
+.u-mt-18px{margin-top:18px!important}
+.u-mt-22px{margin-top:22px!important}
+.u-mt-4px{margin-top:4px!important}
+.u-mt-6px{margin-top:6px!important}
+.u-mt-8px{margin-top:8px!important}
+.u-of-auto{overflow:auto!important}
+.u-ow-anywhere{overflow-wrap:anywhere!important}
+.u-p-0-20px{padding:0 20px!important}
+.u-p-0-20px-8px{padding:0 20px 8px!important}
+.u-p-10px-0{padding:10px 0!important}
+.u-p-10px-12px{padding:10px 12px!important}
+.u-p-12px{padding:12px!important}
+.u-p-14px-4px{padding:14px 4px!important}
+.u-p-16px-20px-0{padding:16px 20px 0!important}
+.u-p-22px{padding:22px!important}
+.u-p-2px{padding:2px!important}
+.u-p-36px-24px{padding:36px 24px!important}
+.u-p-4px-12px{padding:4px 12px!important}
+.u-p-4px-20px-10px{padding:4px 20px 10px!important}
+.u-p-8px-20px{padding:8px 20px!important}
+.u-pi-center{place-items:center!important}
+.u-pl-18px{padding-left:18px!important}
+.u-pos-sticky{position:sticky!important}
+.u-pt-14px{padding-top:14px!important}
+.u-ta-center{text-align:center!important}
+.u-top-auto{top:auto!important}
+.u-w-100pct{width:100%!important}
+.u-w-100px{width:100px!important}
+.u-w-120px{width:120px!important}
+.u-w-48px{width:48px!important}
+.u-w-50pct{width:50%!important}
+.u-w-56px{width:56px!important}
+.u-w-60pct{width:60%!important}
+.u-w-70pct{width:70%!important}
+.u-w-80pct{width:80%!important}
+.u-w-90px{width:90px!important}
+.u-wb-break-word{word-break:break-word!important}
+.u-ws-normal{white-space:normal!important}
+.u-ws-pre-wrap{white-space:pre-wrap!important}
 :root{
   --fs:16px;
   --font:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Sans Ethiopic","Nyala","Helvetica Neue",Arial,sans-serif;

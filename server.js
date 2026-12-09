@@ -21,14 +21,11 @@ if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PRO
 app.use(requestLogger);
 app.use(compression({ threshold: 1024 }));
 
-// ---- security headers ----
+// ---- security headers (one definition, shared with vercel.json: lib/securityHeaders.js; parity is tested) ----
+const SH = require('./lib/securityHeaders');
 app.use((req, res, next) => {
-  res.set({
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
-    'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin'
-  });
-  if (process.env.NODE_ENV === 'production') res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.set(SH.HEADERS);
+  if (process.env.NODE_ENV === 'production') res.set('Strict-Transport-Security', SH.HSTS); // HTTPS only; never on local http
   next();
 });
 app.use('/api/images', express.json({ limit: '4mb' }));

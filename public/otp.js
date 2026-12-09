@@ -14,15 +14,15 @@ R(/^\/verify$/, async () => {
     <h1>Check your email</h1>
     ${state.viaCode ? `<p>If an account can sign in with a code, we sent a 6-digit code to <b id="otp-to">${esc(hint)}</b>. It can take a minute to arrive.</p>` : `<p>We sent a 6-digit verification code to <b id="otp-to">${esc(hint)}</b>. Enter it to finish signing in.</p>`}
     <form id="otp-f" novalidate>
-      <label class="f" for="otp-code" style="text-align:center">Verification code</label>
+      <label class="u-ta-center f" for="otp-code">Verification code</label>
       <input id="otp-code" class="otp-in" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" spellcheck="false" autocapitalize="off" aria-describedby="otp-help otp-timer" aria-required="true" placeholder="······">
       <div id="otp-help" class="mu">Six digits. You can paste the code from the email.</div>
       <div class="otp-meta"><span id="otp-timer" role="timer" aria-live="off"></span><span id="otp-left" class="mu"></span></div>
       <div class="alert" id="otp-msg" role="alert" hidden></div>
-      <button type="submit" id="otp-go" style="width:100%;margin-top:8px" disabled>Verify</button>
+      <button type="submit" id="otp-go" class="u-w-100pct u-mt-8px" disabled>Verify</button>
     </form>
     <div class="otp-actions"><button type="button" class="sec" id="otp-re" disabled>Resend code</button><button type="button" class="sec" id="otp-back">← Use a different account</button></div>
-    <p class="mu" style="margin-top:14px">Nothing in your inbox? Check the spam folder. For your safety, never share this code with anyone.</p>
+    <p class="u-mt-14px mu">Nothing in your inbox? Check the spam folder. For your safety, never share this code with anyone.</p>
   </div></main>`, { title: 'Verify your email' });
 
   const code = $('#otp-code'), go = $('#otp-go'), re = $('#otp-re'), back = $('#otp-back'), msg = $('#otp-msg'), timer = $('#otp-timer'), left = $('#otp-left');
