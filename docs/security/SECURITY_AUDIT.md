@@ -6,7 +6,7 @@
 | Date | 2026-12-09 |
 | Scope | Application code, migrations, hosting config files, dependencies, git history. **No production system was accessed.** |
 | Method | Manual code review, scripted scans (SQL interpolation, template-HTML escaping, secrets in history), `npm audit`, the existing test suite, and throwaway local probes with fake accounts |
-| Status | Phases 1–3 complete. **Phase 4 (changes) is waiting for approval.** |
+| Status | Phases 1–6 complete. Phase 4 approved by the school on 2026-12-09 ("go ahead as proposed"). All changes are **local** on `school-owned`: nothing pushed, deployed or run against production. |
 
 > This audit does **not** claim the system is completely secure. It reports what was checked, what was found, and what could not be verified.
 
@@ -133,3 +133,73 @@ All changes stay local on `school-owned`. Nothing is pushed, deployed or run aga
 2. **SEC-04:** idle limits of 60 minutes for staff and 120 minutes for students. Are those acceptable?
 3. **SEC-09:** accept the risk, or narrow the lookup to student accounts?
 4. Approve the additive migration (Batch B) being written and tested **locally**. Applying it to production is a separate, later approval.
+
+---
+
+## Phase 4 — Implementation (approved plan, applied locally)
+
+Decisions, as approved:
+- SEC-01: removing a teacher from a class is admin-only.
+- SEC-04: idle limits of 60 minutes (staff) and 120 minutes (students), never during an exam.
+- SEC-09: risk accepted.
+- The additive migration was written and tested locally only.
+
+| Finding | What changed | Where |
+|---|---|---|
+| SEC-01 | Non-admins can remove only student memberships (403 otherwise). The UI shows "Remove" for teacher rows only to administrators. | `routes/classes.js`, `public/teacher.js` |
+| SEC-02 | A registry of sessions this process has seen resolve to an active account. The limiter gives a per-session bucket only to those; anything else counts per IP. | `lib/auth.js` (`isKnownSession`, `forgetSession`), `server.js` |
+| SEC-04 | Idle timeout with `sessions.last_seen` (refreshed at most once a minute; background polls don't count; NULL = active). It ends the session, clears the cookie, audits `auth.idle_timeout` and returns `401 idle_timeout`. The sign-in page shows the reason. `REQUIRED_MIGRATION` → `20261209000000`. | `supabase/migrations/20261209000000_security_hardening.sql`, `lib/auth.js`, `server.js`, `public/core.js` |
+| SEC-05 | Unparsable or `null` Origin → 403 | `server.js` |
+| SEC-06 | The access code is compared as SHA-256 digests (input capped at 200 characters), so every wrong code is a counted 403 | `routes/student.js` |
+| SEC-07 | `auth.login`, `auth.login_failed` (existing accounts only), `auth.logout` audited with a keyed address hash | `routes/auth.js` |
+| SEC-08 | Five wrong current passwords per sign-in in 10 minutes end that sign-in (`401 reauth`, audited) | `routes/auth.js` |
+| SEC-10 | Public health → `{ok:true}`. Version moved to `/api/admin/health`, and the System page reads it from there. | `server.js`, `routes/admin.js`, `public/admin.js`, `docs/SUPABASE.md`, `docs/TEST_CHECKLIST.md` |
+| SEC-12 | `.env.example` comments corrected (comments only; no values). Documented `TRUST_PROXY` for Vercel, `SETUP_TOKEN` and the idle settings. | `.env.example` |
+| (found while testing) | A 401 that already sent the person to sign-in no longer surfaces as an uncaught page error | `public/core.js` |
+
+**Behaviour preserved:** the question bank, CSV import and export, grading, KaTeX, the eagle loading screen, exams, results and analytics all pass their existing tests unchanged. The only existing test edited is the health-check expectation in `tests/platform.test.js` (SEC-10).
+
+## Phase 5 — Verification
+| Check | Result |
+|---|---|
+| `npm test` | **258 / 258 pass** (217 before + 41 new security tests) |
+| `npm run test:e2e` (Chromium) | **20 / 20 pass.** One earlier full run hit a 30-second timeout in `school-ownership.e2e.js` under load. It passed alone and on two later full runs (noted, not hidden). |
+| `npm run check` | Passed |
+| `npm audit --omit=dev` | 0 vulnerabilities |
+| Migration dry run on the previous schema with a live session | Session kept (`last_seen` NULL); a second run was a no-op; no rows changed |
+| Each fixed finding | Reproduced before (probe or unit), passing after (named test). See [SECURITY_TESTING.md](SECURITY_TESTING.md). |
+
+## Phase 6 — Final report
+
+### Summary
+No Critical or High issues were found. The four Medium issues are resolved:
+- SEC-01, SEC-02 and SEC-04 are fixed and verified by tests.
+- SEC-03 is mitigated by design: the security limits live in the database.
+
+Four of the five Low issues are fixed and verified. SEC-09 is accepted. Informational items are fixed (SEC-10, SEC-12) or documented as accepted design (SEC-11, SEC-13, SEC-14).
+
+**This does not mean the system is completely secure.** The production configuration (SEC-15) has **not been verified**. The most important items to confirm are `TRUST_PROXY=1`, `OTP_SECRET`, the `eagle_app` role in `DATABASE_URL`, `eagle` not being an exposed schema, and backups. See [DEPLOYMENT_SECURITY_CHECKLIST.md](DEPLOYMENT_SECURITY_CHECKLIST.md).
+
+### Credentials
+No credential was found in the repository or its git history. None was printed, copied or modified during this audit. No rotation is recommended on the evidence available. If a database URL, Gmail app password, `OTP_SECRET` or `SETUP_TOKEN` was ever shared outside Vercel (chat, screenshots, email), rotate it as described in [INCIDENT_RESPONSE_PLAN.md](INCIDENT_RESPONSE_PLAN.md). That is NOT VERIFIED from here.
+
+### Migrations
+| Migration | Type | Needed in production |
+|---|---|---|
+| `20261204000000_school_ownership.sql` | Additive (from the earlier school-ownership phase) | Yes, first |
+| `20261209000000_security_hardening.sql` | Additive: one nullable column plus one column-level grant | Yes, second |
+
+### Deployment guide (short)
+1. Get the school's approval and pick a time with **no exam running**.
+2. Check the Vercel and Supabase settings (checklist sections A and B).
+3. Back up, then apply the two migrations in order. `eagle.schema_migrations` should then show 6 versions.
+4. Push and deploy the branch (only when explicitly approved), and run the checks in section D.
+5. Complete or claim setup, then remove `SETUP_TOKEN`.
+6. Rollback = promote the previous Vercel deployment. No database rollback is needed.
+
+### Residual risks and recommendations
+1. Verify SEC-15 settings (an owner with dashboard access; values must not be shared).
+2. Optional: a Vercel Firewall rate limit on `/api/auth/*` (SEC-03).
+3. Gmail 2-Step Verification on the sending account. SPF, DKIM and DMARC for the school domain if email moves there.
+4. Teach staff that focus and tab events are indicators, not proof (SEC-13). Use access codes and invigilation for high-stakes exams.
+5. Re-run `npm audit` and the security suites before every release.

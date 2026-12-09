@@ -86,6 +86,9 @@ r.post('/:id/members', staff, wrap(async (req, res) => {
 }));
 r.delete('/:id/members/:uid', staff, wrap(async (req, res) => {
   const c = await cls(req), uid = idOf(req.params.uid);
+  // Mirrors the add rule above: only an administrator adds OR removes teachers (a teacher cannot push a co-teacher, or themselves, out of a class).
+  const m = await db.prepare('SELECT role FROM class_members WHERE class_id=? AND user_id=?').get(c.id, uid);
+  if (m && m.role !== 'student' && req.user.role !== 'admin') forbidden('Only an administrator can remove a teacher from a class.');
   await db.prepare('DELETE FROM class_members WHERE class_id=? AND user_id=?').run(c.id, uid);
   await audit(req.user, 'class.member_remove', 'class', c.id, { user_id: uid }); res.json({ ok: true });
 }));

@@ -41,7 +41,7 @@ Legend:
 | `/api/classes` list | 🔒 own classes | 🔒 member classes | ✅ | ✅ | ❌ | ❌ |
 | `/api/classes/:id` read / edit | ❌ | 🔒 member of class; 🟡 `create_classes` / `import_students` / `export_data` | ✅ | ✅ | ❌ | ❌ |
 | Add a teacher to a class | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ |
-| **Remove a teacher from a class** | ❌ | **✅ ← SEC-01, should be ❌** | ✅ | ✅ | ❌ | ❌ |
+| Remove a teacher from a class | ❌ | ❌ (fixed, SEC-01) | ✅ | ✅ | ❌ | ❌ |
 | Reset a class student's password | ❌ | 🔒 student member of a class the teacher belongs to | ✅ | ✅ | ❌ | ❌ |
 | `/api/students` list, profile, export | ❌ | 🔒 students in the teacher's classes (`S.inScope`) | ✅ | ✅ | ❌ | ❌ |
 | `/api/students/import/*` | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ |
@@ -65,4 +65,4 @@ The exact support allowlist is the source of truth in `lib/support.js` (`TECHNIC
 - A teacher sees only students in their own classes (`S.inScope`, `tests/platform-v4.test.js`).
 - A non-owner admin cannot act on admins, roles or support access (`tests/support-access.test.js`).
 
-Phase 4 adds one consolidated RBAC test (`tests/security-rbac.test.js`) that walks this matrix role by role.
+`tests/security-rbac.test.js` walks this matrix role by role (added in Phase 4; 7 tests, all passing).

@@ -59,7 +59,7 @@
 - [ ] Login page → *No password? Use an email code*: a student (not on a temporary password) receives a code and lands on *My exams*; an unknown address shows the same code screen and nothing arrives; a teacher address behaves like an unknown one (unless `OTP_CODE_LOGIN_ROLES` includes teachers).
 
 ## Supabase checks (once per environment, before the first real exam)
-- [ ] `GET /api/health` shows the expected `migrations` count; *System → Check database now* reports no problems.
+- [ ] `GET /api/health` answers `{"ok":true}`; **System** (administrator) shows the expected version and latest migration; *System → Check database now* reports no problems.
 - [ ] Dashboard → Data API: schema `eagle` is **not** in *Exposed schemas* (or the Data API is disabled); the `curl` check in `docs/SUPABASE.md` step 5 returns no data.
 - [ ] The two SQL checks in step 5 say `true` for every table and `false | false` for `anon` / `authenticated`.
 - [ ] `DATABASE_URL` is set only on the server (not in a repository, a GitHub variable, or any browser-visible setting); `MIGRATION_DATABASE_URL` is **not** on the server.

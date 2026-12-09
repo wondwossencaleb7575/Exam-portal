@@ -70,7 +70,7 @@ R(/^\/a\/system$/, async () => {
     <div class="gap"><button id="emv" class="sec" ${e.configured ? '' : 'disabled'}>Check connection to Gmail</button><button id="emt" class="sec" ${e.configured ? '' : 'disabled'}>Send a test email to me</button></div></div>`;
   const st = (ok, l) => `<span class="badge ${ok ? 'ok' : 'fail'}">${l}</span>`;
   page(`${ph('System health', 'Live indicators for the application server, the API and the database. Refresh the page to measure again.', '<button class="sec" id="rf">Refresh</button>')}<div class="g4">
-    ${kpi('Application', st(pub.ok, pub.ok ? 'Healthy' : 'Problem'), `Version ${esc(pub.version)} · ${esc(h.node)} · up ${Math.round(h.uptime_s / 60)} min`, 'pulse')}
+    ${kpi('Application', st(pub.ok, pub.ok ? 'Healthy' : 'Problem'), `Version ${esc(h.version)} · ${esc(h.node)} · up ${Math.round(h.uptime_s / 60)} min`, 'pulse')}
     ${kpi('API response', apiMs + ' ms', apiMs < 400 ? 'Round trip from this browser' : 'Slow: check the network or the host', 'send')}
     ${kpi('Database', st(true, h.db_latency_ms + ' ms'), `${mb(h.db_bytes)} · migrations ${h.migrations} (latest ${esc(h.latest_migration)})`, 'database')}
     ${kpi('Right now', h.attempts_in_progress, `exams being taken · ${h.sessions_active} signed-in sessions`, 'clock')}</div>

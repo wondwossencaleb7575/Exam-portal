@@ -93,7 +93,7 @@ It runs in **one transaction** (all or nothing) and refuses to run on a database
 * On first start the portal checks that the migrations are applied (it refuses to serve otherwise, with a clear message) and creates the first administrator if there are no accounts.
 
 ### 8. Check that it works
-`GET /api/health` should answer `{"ok":true,"version":"3.0.0","migrations":2}`. Sign in as administrator → **System → Check database now** (all checks should pass) → create a teacher → run a pilot exam with dummy students ([`TEST_CHECKLIST.md`](TEST_CHECKLIST.md)).
+`GET /api/health` should answer `{"ok":true}` (since the security audit it reveals nothing else; the version and migration level are on the administrator's **System** page). Sign in as administrator → **System → Check database now** (all checks should pass) → create a teacher → run a pilot exam with dummy students ([`TEST_CHECKLIST.md`](TEST_CHECKLIST.md)).
 
 ## Environment variables for the database
 

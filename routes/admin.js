@@ -136,7 +136,7 @@ r.get('/health', wrap(async (req, res) => {
   const n = async t => (await db.prepare(`SELECT COUNT(*) n FROM ${t}`).get()).n;
   const last = await db.prepare("SELECT MAX(ts) t FROM audit WHERE action='system.db_check'").get();
   const t0 = process.hrtime.bigint(); await db.prepare('SELECT 1').get(); const dbMs = Math.round(Number(process.hrtime.bigint() - t0) / 1e5) / 10;
-  res.json({ ok: true, db_latency_ms: dbMs, latest_migration: (await db.prepare('SELECT MAX(version) v FROM schema_migrations').get()).v, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n,
+  res.json({ ok: true, version: require('../package.json').version, db_latency_ms: dbMs, latest_migration: (await db.prepare('SELECT MAX(version) v FROM schema_migrations').get()).v, migrations: (await db.prepare('SELECT COUNT(*) n FROM schema_migrations').get()).n,
     sessions_active: (await db.prepare('SELECT COUNT(*) n FROM sessions WHERE expires>?').get(Date.now())).n, notifications_unread: (await db.prepare('SELECT COUNT(*) n FROM notifications WHERE read_at IS NULL').get()).n,
     login_failures_24h: (await db.prepare('SELECT COUNT(*) n FROM login_failures WHERE ts>?').get(Date.now() - 864e5)).n, uptime_s: Math.round(process.uptime()), db_bytes: (await db.prepare('SELECT pg_database_size(current_database()) n').get()).n, users: await n('users'), exams: await n('exams'), attempts_in_progress: (await db.prepare("SELECT COUNT(*) n FROM attempts WHERE status='in_progress'").get()).n, last_check: last?.t || null, node: process.version });
 }));

@@ -36,15 +36,16 @@ function ago(ms) {
 }
 const initials = n => String(n || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 
-async function api(url, { method, body } = {}) {
+async function api(url, { method, body, background = false } = {}) {
   let r;
-  try { r = await fetch(url, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'eagle' }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin', cache: 'no-store' }); } // no-store: the server already forbids caching API responses; this also stops a retry queuing behind an earlier request for the same URL that is still hung
+  try { r = await fetch(url, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'eagle', ...(background ? { 'X-Eagle-Background': '1' } : {}) }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin', cache: 'no-store' }); } // no-store: the server already forbids caching API responses; this also stops a retry queuing behind an earlier request for the same URL that is still hung
   catch { throw Object.assign(new Error('Cannot reach the server. Check your internet connection.'), { network: true }); }
   const ct = r.headers.get('content-type') || '', j = ct.includes('json') ? await r.json().catch(() => ({})) : {};
   if (!r.ok) {
     if (r.status === 401 && !url.includes('/auth/login') && !url.includes('/auth/otp/')) {
       // Expired or ended sign-in. In the middle of an exam say so plainly: nothing typed is lost (it is kept on this device and the server clock kept running).
-      if (/^#\/s\/attempt\//.test(location.hash)) state.notice = 'Your sign-in ended during the exam. Sign in again to carry on. The exam clock kept running on the server, and answers typed on this device are kept and sent when you reopen your exam.';
+      if (j.code === 'idle_timeout' || j.code === 'reauth') state.notice = j.error; // signed out for inactivity / safety: say why on the sign-in page
+      else if (/^#\/s\/attempt\//.test(location.hash)) state.notice = 'Your sign-in ended during the exam. Sign in again to carry on. The exam clock kept running on the server, and answers typed on this device are kept and sent when you reopen your exam.';
       state.user = null; location.hash = '#/login';
     } // the code screen handles its own 401 so it can explain why
     if (r.status === 403 && j.code === 'must_change') { location.hash = '#/password'; }
@@ -267,7 +268,7 @@ async function notifMenu(btn) {
 }
 function setUnread(n) { state.unread = n; const d = $('#bell-dot'); if (d) { d.hidden = !n; d.textContent = n > 9 ? '9+' : n; } }
 // Poll the unread count gently (once a minute, only while the tab is visible and the app shell is shown: never during an exam).
-setInterval(() => { if (state.user && !document.hidden && $('#app')) get('/api/notifications/count').then(r => setUnread(r.unread)).catch(() => {}); }, 60000);
+setInterval(() => { if (state.user && !document.hidden && $('#app')) api('/api/notifications/count', { background: true }).then(r => setUnread(r.unread)).catch(() => {}); }, 60000);
 // ---- command palette: pages + server search (role-scoped by the server) ----
 function palette() {
   if ($('dialog.palette')) return; closePops();
@@ -304,7 +305,7 @@ function loading() {
 }
 const errorPage = (e, retry) => { if (EagleLoader.isActive()) return EagleLoader.fail({ message: e.message, retry }); const m = `<div class="card">${empty('alert', e.status === 404 ? 'Not found' : 'Something went wrong', esc(e.message), '<button class="sec" id="rt">Try again</button>')}</div>`; if (state.user) page(m, { title: 'Error' }); else render(`<main id="main"><h1>Something went wrong</h1>${m}</main>`); $('#rt').onclick = retry; };
 // Error boundary for anything a view forgot to catch: tell the user instead of failing silently.
-addEventListener('unhandledrejection', e => { const m = e.reason?.message; if (m && e.reason?.status !== 401) toast(m, 'err'); });
+addEventListener('unhandledrejection', e => { const m = e.reason?.message; if (e.reason?.status === 401) { e.preventDefault(); return; } if (m) toast(m, 'err'); }); // a 401 already sent the person to the sign-in page
 
 const routes = []; const R = (re, fn, roles) => routes.push([re, fn, roles]);
 async function route() {
