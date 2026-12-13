@@ -55,3 +55,13 @@ The old code keeps working against the migrated database, so migrating first is 
 - Review the audit log weekly for `auth.login_failed` bursts, `auth.password_change_locked`, `support.*` and `setup.*`.
 - Supabase and Vercel accounts: owner accounts with 2FA, and the fewest possible members.
 - Keep dependencies patched. `npm audit` was clean on 2026-12-09.
+
+## G. After the scan-remediation deploy (read-only checks)
+Full context is in `SCAN_REMEDIATION_REPORT.md`. Run these from any computer; they only read public URLs.
+
+- `curl -s -D - -o /dev/null https://exam-portal.buildwitheagle.com.et/sitemap.xml` → `404`, the **full** CSP (it includes `frame-ancestors 'none'`), and a `Not found` body.
+- `curl -sI https://exam-portal.buildwitheagle.com.et/robots.txt` → `200`.
+- `curl -sI https://exam-portal.buildwitheagle.com.et/style.css` → `access-control-allow-origin: https://exam-portal.buildwitheagle.com.et`. If it still says `*`, record it under SCAN-02; the residual risk is Low.
+- `curl -sI https://exam-portal.buildwitheagle.com.et/` → `cache-control: no-cache`, `x-permitted-cross-domain-policies: none`, `x-xss-protection: 0`.
+- Re-run the HostedScan bundle and compare it with the table in the report.
+

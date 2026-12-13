@@ -28,6 +28,9 @@ app.use((req, res, next) => {
   if (process.env.NODE_ENV === 'production') res.set('Strict-Transport-Security', SH.HSTS); // HTTPS only; never on local http
   next();
 });
+// API answers are per-user and must never be stored by a browser or CDN. Set before the body parsers and the CSRF check, so their
+// 400/413/403 answers carry it too (ZAP "Re-examine Cache-control Directives", 2026-12-09).
+app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 app.use('/api/images', express.json({ limit: '4mb' }));
 app.use(express.json({ limit: '1mb' }));
 
@@ -37,7 +40,7 @@ app.use('/api', (req, res, next) => {
     const o = req.headers.origin, host = o ? (() => { try { return new URL(o).host; } catch { return null; } })() : undefined; // "null" or garbage: not our origin (SEC-05)
     if (req.headers['x-requested-with'] !== 'eagle' || (o && host !== req.headers.host)) return next(new HttpError(403, 'Request blocked.'));
   }
-  res.set('Cache-Control', 'no-store'); next();
+  next();
 });
 // ---- rate limiting: per signed-in session (so a classroom behind one school IP is not blocked), per IP otherwise ----
 const buckets = new Map();
@@ -129,7 +132,12 @@ app.use('/api', require('./routes/results')); // /dashboard, /exams/:id/results,
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 app.use('/katex', express.static(path.join(__dirname, 'node_modules/katex/dist'), { maxAge: '7d' })); // `npm run build` also copies it to public/katex for static hosting (Vercel)
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: '5m' }));
+// index.html (also served for "/") is revalidated on every visit so a deploy is picked up at once; the other files keep a short cache.
+// (vercel.json's no-cache rule for "/" cannot win here: when Express answers, Express's own Cache-Control is the one sent.)
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: '5m', setHeaders: (res, file) => { if (path.basename(file) === 'index.html') res.set('Cache-Control', 'no-cache'); } }));
+// Anything else is a plain 404 from us, not Express's default page. That page replaced our CSP with its own "default-src 'none'"
+// (dropping frame-ancestors, form-action, base-uri) and its "Cannot GET /x" text revealed the framework (ZAP 10055, 2026-12-09).
+app.use((req, res) => res.status(404).type('text/plain').send('Not found'));
 
 // PostgreSQL / connection errors -> a safe, honest answer. Messages never contain SQL, table names or parameters (those stay in the server log).
 const BAD_INPUT = new Set(['22P02', '22003', '22007', '22008', '22001', '22021', '23502', '23514']); // malformed / out-of-range value, NOT NULL or CHECK violation
